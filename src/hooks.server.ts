@@ -7,15 +7,28 @@ import type { Database, Profile } from '$lib/types/database';
 const PROTECTED_PATH_PREFIXES = ['/cerita', '/pengguna', '/ulasan'];
 
 export const handle: Handle = async ({ event, resolve }) => {
-	const supabaseUrl = env.PUBLIC_SUPABASE_URL ?? '';
-	const supabaseAnonKey = env.PUBLIC_SUPABASE_ANON_KEY ?? '';
+	const supabaseUrl = env.PUBLIC_SUPABASE_URL;
+	const supabaseAnonKey = env.PUBLIC_SUPABASE_ANON_KEY;
+
+	if (!supabaseUrl || !supabaseAnonKey) {
+		console.error(
+			'[hooks.server.ts] Missing PUBLIC_SUPABASE_URL or PUBLIC_SUPABASE_ANON_KEY environment variable.'
+		);
+		throw new Error(
+			'Konfigurasi Supabase belum lengkap. Pastikan PUBLIC_SUPABASE_URL dan PUBLIC_SUPABASE_ANON_KEY sudah diatur di Environment Variables.'
+		);
+	}
 
 	event.locals.supabase = createServerClient<Database>(supabaseUrl, supabaseAnonKey, {
 		cookies: {
 			getAll: () => event.cookies.getAll(),
 			setAll: (cookiesToSet: Array<{ name: string; value: string; options?: Record<string, unknown> }>) => {
 				cookiesToSet.forEach(({ name, value, options }) => {
-					event.cookies.set(name, value, { ...options, path: '/' });
+					try {
+						event.cookies.set(name, value, { ...options, path: '/' });
+					} catch {
+						// Ignore cookie set errors when called after headers are already sent
+					}
 				});
 			}
 		}
