@@ -7,6 +7,7 @@
 		LogOut,
 		Menu,
 		MessageSquare,
+		Tags,
 		Users,
 		X
 	} from 'lucide-svelte';
@@ -21,6 +22,11 @@
 			label: 'Cerita',
 			href: '/cerita',
 			icon: BookOpen
+		},
+		{
+			label: 'Kategori',
+			href: '/kategori',
+			icon: Tags
 		},
 		{
 			label: 'Pengguna',

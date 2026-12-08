@@ -30,6 +30,8 @@
 		DialogHeader,
 		DialogTitle
 	} from '$lib/components/ui/dialog';
+	import { Input } from '$lib/components/ui/input';
+	import { Select } from '$lib/components/ui/select';
 	import {
 		Table,
 		TableBody,
@@ -220,25 +222,16 @@
 				/>
 			</div>
 
-			<div class="inline-flex items-center rounded-lg border border-border bg-card p-0.5">
-				{#each [
-					{ key: 'semua', label: 'Semua' },
-					{ key: 'aktif', label: 'Aktif' },
-					{ key: 'nonaktif', label: 'Non-Aktif' }
-				] as tab (tab.key)}
-					<button
-						type="button"
-						onclick={() => (statusFilter = tab.key as 'semua' | 'aktif' | 'nonaktif')}
-						class={cn(
-							'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-							statusFilter === tab.key
-								? 'bg-primary text-primary-foreground'
-								: 'text-muted-foreground hover:text-foreground'
-						)}
-					>
-						{tab.label}
-					</button>
-				{/each}
+			<div class="w-full sm:w-44">
+				<Select
+					bind:value={statusFilter}
+					class="h-9 text-xs"
+					aria-label="Filter status pengguna"
+				>
+					<option value="semua">Semua Status</option>
+					<option value="aktif">Aktif</option>
+					<option value="nonaktif">Non-Aktif</option>
+				</Select>
 			</div>
 		</div>
 	</div>

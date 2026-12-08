@@ -294,26 +294,17 @@
 				/>
 			</div>
 
-			<div class="inline-flex flex-wrap items-center rounded-lg border border-border bg-card p-0.5">
-				{#each [
-					{ key: 'semua', label: `Semua (${counts.total})` },
-					{ key: 'menunggu', label: `Menunggu (${counts.menunggu})` },
-					{ key: 'tayang', label: `Tayang (${counts.tayang})` },
-					{ key: 'ditolak', label: `Ditolak (${counts.ditolak})` }
-				] as tab (tab.key)}
-					<button
-						type="button"
-						onclick={() => (statusFilter = tab.key as 'semua' | StatusModerasi)}
-						class={cn(
-							'rounded-md px-2.5 py-1.5 text-xs font-medium tabular-nums transition-colors',
-							statusFilter === tab.key
-								? 'bg-primary text-primary-foreground'
-								: 'text-muted-foreground hover:text-foreground'
-						)}
-					>
-						{tab.label}
-					</button>
-				{/each}
+			<div class="w-full sm:w-48">
+				<Select
+					bind:value={statusFilter}
+					class="h-9 text-xs"
+					aria-label="Filter status moderasi"
+				>
+					<option value="semua">Semua ({counts.total})</option>
+					<option value="menunggu">Menunggu ({counts.menunggu})</option>
+					<option value="tayang">Tayang ({counts.tayang})</option>
+					<option value="ditolak">Ditolak ({counts.ditolak})</option>
+				</Select>
 			</div>
 		</div>
 

@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
+	import * as XLSX from 'xlsx';
 	import {
 		ArrowDown,
 		ArrowUp,
@@ -10,11 +11,13 @@
 		ChevronLeft,
 		ChevronRight,
 		Download,
+		FileSpreadsheet,
 		Loader2,
 		Pencil,
 		Plus,
 		Search,
 		Trash2,
+		Upload,
 		X
 	} from 'lucide-svelte';
 	import { Button } from '$lib/components/ui/button';
@@ -90,6 +93,146 @@
 
 	// Track broken cover images
 	let brokenImages = $state<Record<string, boolean>>({});
+
+	// Import Excel / CSV modal state
+	type ImportCeritaRow = {
+		judul: string;
+		slug: string;
+		kategori_slug: string;
+		sinopsis: string;
+		isi_cerita: string;
+		badge_label: string;
+		estimasi_baca: number;
+		tokoh: string;
+		gambar_cover: string;
+		is_published: string;
+	};
+	let importModalOpen = $state(false);
+	let importFileName = $state('');
+	let importRows = $state<ImportCeritaRow[]>([]);
+	let importInvalidCount = $state(0);
+	let parsingImport = $state(false);
+	let submittingImport = $state(false);
+
+	function buildTemplateRows(): ImportCeritaRow[] {
+		const sampleKategoriSlug = kategoriList[0]?.slug ?? 'legenda';
+		return [
+			{
+				judul: 'Contoh Legenda Sumbawa',
+				slug: 'contoh-legenda-sumbawa',
+				kategori_slug: sampleKategoriSlug,
+				sinopsis: 'Ringkasan singkat cerita rakyat Sumbawa.',
+				isi_cerita:
+					'Paragraf pembuka cerita rakyat Sumbawa.\n\nParagraf lanjutan yang dipisahkan baris kosong.',
+				badge_label: 'Legenda',
+				estimasi_baca: 5,
+				tokoh: 'Tokoh Satu, Tokoh Dua',
+				gambar_cover: '',
+				is_published: 'true'
+			}
+		];
+	}
+
+	function downloadExcelTemplate() {
+		const wb = XLSX.utils.book_new();
+		const wsTemplate = XLSX.utils.json_to_sheet(buildTemplateRows());
+		XLSX.utils.book_append_sheet(wb, wsTemplate, 'Template Cerita');
+
+		const katRows = kategoriList.map((k) => ({
+			kategori_slug: k.slug,
+			nama_kategori: k.nama
+		}));
+		const wsKategori = XLSX.utils.json_to_sheet(
+			katRows.length > 0 ? katRows : [{ kategori_slug: 'legenda', nama_kategori: 'Legenda Rakyat' }]
+		);
+		XLSX.utils.book_append_sheet(wb, wsKategori, 'Daftar Kategori');
+
+		XLSX.writeFile(wb, 'template-import-cerita-sumbawa.xlsx');
+		toast.success('Template Excel (.xlsx) berhasil diunduh.');
+	}
+
+	function downloadCsvTemplate() {
+		const wsTemplate = XLSX.utils.json_to_sheet(buildTemplateRows());
+		const csv = XLSX.utils.sheet_to_csv(wsTemplate);
+		const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = 'template-import-cerita-sumbawa.csv';
+		a.click();
+		URL.revokeObjectURL(url);
+		toast.success('Template CSV (.csv) berhasil diunduh.');
+	}
+
+	function openImportModal() {
+		importFileName = '';
+		importRows = [];
+		importInvalidCount = 0;
+		importModalOpen = true;
+	}
+
+	async function handleImportFileChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file) return;
+
+		parsingImport = true;
+		importFileName = file.name;
+		try {
+			const buffer = await file.arrayBuffer();
+			const workbook = XLSX.read(buffer, { type: 'array' });
+			const firstSheetName = workbook.SheetNames[0];
+			if (!firstSheetName) {
+				toast.error('File tidak memiliki lembar data.');
+				importRows = [];
+				return;
+			}
+			const sheet = workbook.Sheets[firstSheetName];
+			const rawJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+				defval: ''
+			});
+
+			const valid: ImportCeritaRow[] = [];
+			let invalidCount = 0;
+
+			for (const raw of rawJson) {
+				const judul = String(raw.judul ?? '').trim();
+				const sinopsis = String(raw.sinopsis ?? '').trim();
+				const isi_cerita = String(raw.isi_cerita ?? '').trim();
+				if (!judul || !sinopsis || !isi_cerita) {
+					invalidCount++;
+					continue;
+				}
+				const est = Number.parseInt(String(raw.estimasi_baca ?? '5'), 10);
+				valid.push({
+					judul,
+					slug: String(raw.slug ?? '').trim(),
+					kategori_slug: String(
+						raw.kategori_slug ?? raw.kategori_nama ?? raw.kategori ?? ''
+					).trim(),
+					sinopsis,
+					isi_cerita,
+					badge_label: String(raw.badge_label ?? '').trim(),
+					estimasi_baca: Number.isNaN(est) || est < 1 ? 5 : est,
+					tokoh: String(raw.tokoh ?? '').trim(),
+					gambar_cover: String(raw.gambar_cover ?? '').trim(),
+					is_published: String(raw.is_published ?? 'true').trim()
+				});
+			}
+
+			importRows = valid;
+			importInvalidCount = invalidCount;
+			if (valid.length === 0) {
+				toast.error('Tidak ada baris valid yang ditemukan (wajib ada judul, sinopsis, isi_cerita).');
+			}
+		} catch {
+			toast.error('Gagal membaca file. Pastikan format .xlsx, .xls, atau .csv valid.');
+			importRows = [];
+		} finally {
+			parsingImport = false;
+			input.value = '';
+		}
+	}
 
 	// Load error toast
 	let shownLoadError = $state<string | null>(null);
@@ -430,7 +573,11 @@
 	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<h1 class="text-2xl font-semibold tracking-tight text-foreground">Cerita Rakyat</h1>
 
-		<div class="flex items-center gap-2">
+		<div class="flex flex-wrap items-center gap-2">
+			<Button type="button" variant="outline" size="sm" onclick={openImportModal}>
+				<Upload class="h-4 w-4" />
+				<span>Import Excel/CSV</span>
+			</Button>
 			<Button
 				type="button"
 				variant="outline"
@@ -490,37 +637,21 @@
 				/>
 			</div>
 
-			<div class="inline-flex flex-wrap items-center gap-1 border-b border-border lg:border-b-0">
-				<button
-					type="button"
-					onclick={() => {
-						selectedKategoriId = 'all';
+			<div class="w-full sm:w-48">
+				<Select
+					value={selectedKategoriId}
+					onchange={(e) => {
+						selectedKategoriId = (e.currentTarget as HTMLSelectElement).value;
 						currentPage = 1;
 					}}
-					class={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-						selectedKategoriId === 'all'
-							? 'bg-primary text-primary-foreground'
-							: 'text-muted-foreground hover:bg-secondary hover:text-foreground'
-					}`}
+					class="h-9 text-xs"
+					aria-label="Filter kategori cerita"
 				>
-					Semua
-				</button>
-				{#each kategoriList as kat (kat.id)}
-					<button
-						type="button"
-						onclick={() => {
-							selectedKategoriId = kat.id;
-							currentPage = 1;
-						}}
-						class={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-							selectedKategoriId === kat.id
-								? 'bg-primary text-primary-foreground'
-								: 'text-muted-foreground hover:bg-secondary hover:text-foreground'
-						}`}
-					>
-						{kat.nama}
-					</button>
-				{/each}
+					<option value="all">Semua Kategori</option>
+					{#each kategoriList as kat (kat.id)}
+						<option value={kat.id}>{kat.nama}</option>
+					{/each}
+				</Select>
 			</div>
 		</div>
 
@@ -1270,6 +1401,160 @@
 						<span>Menghapus...</span>
 					{:else}
 						<span>Ya, Hapus Semua</span>
+					{/if}
+				</Button>
+			</DialogFooter>
+		</form>
+	</DialogContent>
+</Dialog>
+
+<!-- Modal Import Cerita dari Excel / CSV -->
+<Dialog bind:open={importModalOpen}>
+	<DialogContent class="max-w-xl">
+		<DialogHeader>
+			<DialogTitle>Import Cerita dari Excel / CSV</DialogTitle>
+			<DialogDescription>
+				Unggah file <code>.xlsx</code>, <code>.xls</code>, atau <code>.csv</code> sesuai
+				struktur tabel <code>cerita</code> di database.
+			</DialogDescription>
+		</DialogHeader>
+
+		<div class="space-y-4">
+			<!-- Download Template -->
+			<div class="rounded-lg border border-border bg-muted/30 p-3.5">
+				<div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+					<div class="text-xs text-muted-foreground">
+						<p class="font-medium text-foreground">Unduh Template Import (Sesuai DB)</p>
+						<p class="mt-0.5">
+							Kolom: <code>judul</code>, <code>slug</code>, <code>kategori_slug</code>,
+							<code>sinopsis</code>, <code>isi_cerita</code>, <code>badge_label</code>,
+							<code>estimasi_baca</code>, <code>tokoh</code>, <code>gambar_cover</code>,
+							<code>is_published</code>
+						</p>
+					</div>
+					<div class="flex shrink-0 items-center gap-2">
+						<Button type="button" variant="outline" size="sm" onclick={downloadExcelTemplate}>
+							<FileSpreadsheet class="h-3.5 w-3.5" />
+							<span>Template .xlsx</span>
+						</Button>
+						<Button type="button" variant="outline" size="sm" onclick={downloadCsvTemplate}>
+							<Download class="h-3.5 w-3.5" />
+							<span>Template .csv</span>
+						</Button>
+					</div>
+				</div>
+			</div>
+
+			<!-- File Upload -->
+			<div class="space-y-1.5">
+				<Label for="import-file">Pilih File Excel / CSV</Label>
+				<Input
+					id="import-file"
+					type="file"
+					accept=".xlsx,.xls,.csv"
+					onchange={handleImportFileChange}
+					disabled={parsingImport || submittingImport}
+				/>
+				{#if importFileName}
+					<p class="text-xs text-muted-foreground">
+						File dipilih: <span class="font-medium text-foreground">{importFileName}</span>
+					</p>
+				{/if}
+			</div>
+
+			<!-- Preview Summary -->
+			{#if parsingImport}
+				<div class="flex items-center gap-2 text-sm text-muted-foreground">
+					<Loader2 class="h-4 w-4 animate-spin text-primary" />
+					<span>Membaca file...</span>
+				</div>
+			{:else if importRows.length > 0 || importInvalidCount > 0}
+				<div class="space-y-2 rounded-lg border border-border bg-card p-3 text-sm">
+					<div class="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+						<span class="font-semibold text-emerald-700">
+							{importRows.length} baris siap diimpor
+						</span>
+						{#if importInvalidCount > 0}
+							<span class="font-medium text-amber-700">
+								{importInvalidCount} baris dilewati (data wajib kosong)
+							</span>
+						{/if}
+					</div>
+					{#if importRows.length > 0}
+						<div class="max-h-40 overflow-y-auto rounded border border-border">
+							<table class="w-full text-left text-xs">
+								<thead class="bg-muted/40 text-muted-foreground">
+									<tr>
+										<th class="px-2.5 py-1.5 font-medium">Judul</th>
+										<th class="px-2.5 py-1.5 font-medium">Kategori</th>
+										<th class="px-2.5 py-1.5 font-medium">Tokoh</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y divide-border">
+									{#each importRows.slice(0, 6) as row, idx (`${row.judul}-${idx}`)}
+										<tr>
+											<td class="max-w-[200px] truncate px-2.5 py-1.5 font-medium text-foreground">
+												{row.judul}
+											</td>
+											<td class="px-2.5 py-1.5 text-muted-foreground">
+												{row.kategori_slug || '-'}
+											</td>
+											<td class="max-w-[160px] truncate px-2.5 py-1.5 text-muted-foreground">
+												{row.tokoh || '-'}
+											</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</div>
+
+		<form
+			method="POST"
+			action="?/importCerita"
+			use:enhance={() => {
+				submittingImport = true;
+				return async ({ result, update }) => {
+					submittingImport = false;
+					await update();
+					if (result.type === 'success') {
+						const msg =
+							(result.data as { message?: string } | undefined)?.message ??
+							'Data cerita berhasil diimpor.';
+						toast.success(msg);
+						importModalOpen = false;
+					} else if (result.type === 'failure') {
+						const msg =
+							(result.data as { error?: string } | undefined)?.error ??
+							'Gagal mengimpor cerita.';
+						toast.error(msg);
+					}
+				};
+			}}
+		>
+			<input type="hidden" name="rows" value={JSON.stringify(importRows)} />
+			<DialogFooter class="mt-2">
+				<Button
+					type="button"
+					variant="outline"
+					onclick={() => (importModalOpen = false)}
+					disabled={submittingImport}
+				>
+					Batal
+				</Button>
+				<Button
+					type="submit"
+					disabled={submittingImport || parsingImport || importRows.length === 0}
+				>
+					{#if submittingImport}
+						<Loader2 class="h-4 w-4 animate-spin" />
+						<span>Mengimpor...</span>
+					{:else}
+						<Upload class="h-4 w-4" />
+						<span>Import {importRows.length} Cerita</span>
 					{/if}
 				</Button>
 			</DialogFooter>

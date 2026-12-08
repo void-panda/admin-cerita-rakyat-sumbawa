@@ -332,5 +332,152 @@ export const actions: Actions = {
 			success: true,
 			message: `${ids.length} cerita berhasil dihapus.`
 		};
+	},
+
+	importCerita: async ({ request, locals }) => {
+		const formData = await request.formData();
+		const rawRows = String(formData.get('rows') ?? '').trim();
+
+		if (!rawRows) {
+			return fail(400, {
+				action: 'importCerita' as const,
+				error: 'Data import kosong.'
+			});
+		}
+
+		let parsedRows: unknown;
+		try {
+			parsedRows = JSON.parse(rawRows);
+		} catch {
+			return fail(400, {
+				action: 'importCerita' as const,
+				error: 'Format data import tidak valid.'
+			});
+		}
+
+		if (!Array.isArray(parsedRows) || parsedRows.length === 0) {
+			return fail(400, {
+				action: 'importCerita' as const,
+				error: 'Tidak ada baris cerita yang dapat diimpor.'
+			});
+		}
+
+		const { data: katData, error: katError } = await locals.supabase
+			.from('kategori')
+			.select('id, slug, nama');
+
+		if (katError) {
+			return fail(400, {
+				action: 'importCerita' as const,
+				error: `Gagal memuat daftar kategori: ${katError.message}`
+			});
+		}
+
+		const kategoriRows = (katData ?? []) as Pick<Kategori, 'id' | 'slug' | 'nama'>[];
+		const kategoriBySlug = new Map<string, string>();
+		const kategoriByNama = new Map<string, string>();
+		for (const k of kategoriRows) {
+			kategoriBySlug.set(k.slug.toLowerCase(), k.id);
+			kategoriByNama.set(k.nama.toLowerCase(), k.id);
+		}
+
+		const payload: Array<{
+			judul: string;
+			slug: string;
+			kategori_id: string;
+			sinopsis: string;
+			isi_cerita: string;
+			gambar_cover: string | null;
+			badge_label: string | null;
+			estimasi_baca: number;
+			is_published: boolean;
+			tokoh: string[];
+			updated_at: string;
+		}> = [];
+
+		const skippedReasons: string[] = [];
+
+		for (let i = 0; i < parsedRows.length; i++) {
+			const row = parsedRows[i] as Record<string, unknown> | null;
+			if (!row || typeof row !== 'object') continue;
+
+			const judul = String(row.judul ?? '').trim();
+			const sinopsis = String(row.sinopsis ?? '').trim();
+			const isiCerita = String(row.isi_cerita ?? '').trim();
+			const rawSlug = String(row.slug ?? '').trim();
+			const slug = slugify(rawSlug || judul);
+
+			const katKey = String(
+				row.kategori_slug ?? row.kategori_nama ?? row.kategori ?? ''
+			)
+				.trim()
+				.toLowerCase();
+			const kategoriId =
+				(row.kategori_id ? String(row.kategori_id).trim() : '') ||
+				kategoriBySlug.get(katKey) ||
+				kategoriByNama.get(katKey) ||
+				kategoriRows[0]?.id ||
+				'';
+
+			if (!judul || !sinopsis || !isiCerita || !slug || !kategoriId) {
+				skippedReasons.push(`Baris ${i + 1} (${judul || 'tanpa judul'})`);
+				continue;
+			}
+
+			const estimasiParsed = Number.parseInt(String(row.estimasi_baca ?? '5'), 10);
+			const estimasiBaca =
+				Number.isNaN(estimasiParsed) || estimasiParsed < 1 ? 5 : estimasiParsed;
+
+			const pubStr = String(row.is_published ?? 'true')
+				.trim()
+				.toLowerCase();
+			const isPublished =
+				pubStr !== 'false' && pubStr !== '0' && pubStr !== 'tidak' && pubStr !== 'draft';
+
+			const gambarCover = String(row.gambar_cover ?? '').trim() || null;
+			const badgeLabel = String(row.badge_label ?? '').trim() || null;
+			const tokoh = normalizeTokohList(row.tokoh);
+
+			payload.push({
+				judul,
+				slug,
+				kategori_id: kategoriId,
+				sinopsis,
+				isi_cerita: isiCerita,
+				gambar_cover: gambarCover,
+				badge_label: badgeLabel,
+				estimasi_baca: estimasiBaca,
+				is_published: isPublished,
+				tokoh,
+				updated_at: new Date().toISOString()
+			});
+		}
+
+		if (payload.length === 0) {
+			return fail(400, {
+				action: 'importCerita' as const,
+				error: 'Semua baris tidak lengkap (wajib ada judul, sinopsis, dan isi_cerita).'
+			});
+		}
+
+		const { error } = await locals.supabase
+			.from('cerita')
+			.upsert(payload, { onConflict: 'slug' });
+
+		if (error) {
+			return fail(400, {
+				action: 'importCerita' as const,
+				error: `Gagal mengimpor cerita: ${error.message}`
+			});
+		}
+
+		const skippedInfo =
+			skippedReasons.length > 0 ? ` (${skippedReasons.length} baris dilewati)` : '';
+
+		return {
+			action: 'importCerita' as const,
+			success: true,
+			message: `${payload.length} cerita berhasil diimpor${skippedInfo}.`
+		};
 	}
 };
