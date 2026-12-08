@@ -376,9 +376,11 @@ export const actions: Actions = {
 		const kategoriRows = (katData ?? []) as Pick<Kategori, 'id' | 'slug' | 'nama'>[];
 		const kategoriBySlug = new Map<string, string>();
 		const kategoriByNama = new Map<string, string>();
+		const kategoriByNamaSlug = new Map<string, string>();
 		for (const k of kategoriRows) {
 			kategoriBySlug.set(k.slug.toLowerCase(), k.id);
 			kategoriByNama.set(k.nama.toLowerCase(), k.id);
+			kategoriByNamaSlug.set(slugify(k.nama), k.id);
 		}
 
 		const payload: Array<{
@@ -416,6 +418,7 @@ export const actions: Actions = {
 				(row.kategori_id ? String(row.kategori_id).trim() : '') ||
 				kategoriBySlug.get(katKey) ||
 				kategoriByNama.get(katKey) ||
+				kategoriByNamaSlug.get(katKey) ||
 				kategoriRows[0]?.id ||
 				'';
 

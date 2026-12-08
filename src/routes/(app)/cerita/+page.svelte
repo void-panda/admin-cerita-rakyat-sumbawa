@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
+	import ExcelJS from 'exceljs';
 	import * as XLSX from 'xlsx';
 	import {
 		ArrowDown,
@@ -114,8 +115,14 @@
 	let parsingImport = $state(false);
 	let submittingImport = $state(false);
 
+	function slugFormula(cellRef: string): string {
+		return `IF(${cellRef}="","",LOWER(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(TRIM(${cellRef})," ","-"),",",""),".",""),"'","")))`;
+	}
+
 	function buildTemplateRows(): ImportCeritaRow[] {
-		const sampleKategoriSlug = kategoriList[0]?.slug ?? 'legenda';
+		const sampleKategoriSlug = kategoriList[0]
+			? slugify(kategoriList[0].nama)
+			: 'legenda-rakyat';
 		return [
 			{
 				judul: 'Contoh Legenda Sumbawa',
@@ -133,22 +140,106 @@
 		];
 	}
 
-	function downloadExcelTemplate() {
-		const wb = XLSX.utils.book_new();
-		const wsTemplate = XLSX.utils.json_to_sheet(buildTemplateRows());
-		XLSX.utils.book_append_sheet(wb, wsTemplate, 'Template Cerita');
+	async function downloadExcelTemplate() {
+		const wb = new ExcelJS.Workbook();
 
-		const katRows = kategoriList.map((k) => ({
-			kategori_slug: k.slug,
-			nama_kategori: k.nama
-		}));
-		const wsKategori = XLSX.utils.json_to_sheet(
-			katRows.length > 0 ? katRows : [{ kategori_slug: 'legenda', nama_kategori: 'Legenda Rakyat' }]
-		);
-		XLSX.utils.book_append_sheet(wb, wsKategori, 'Daftar Kategori');
+		// Sheet 1: Template Cerita
+		const wsTemplate = wb.addWorksheet('Template Cerita');
+		wsTemplate.columns = [
+			{ header: 'judul', key: 'judul', width: 28 },
+			{ header: 'slug', key: 'slug', width: 28 },
+			{ header: 'kategori_slug', key: 'kategori_slug', width: 22 },
+			{ header: 'sinopsis', key: 'sinopsis', width: 38 },
+			{ header: 'isi_cerita', key: 'isi_cerita', width: 48 },
+			{ header: 'badge_label', key: 'badge_label', width: 16 },
+			{ header: 'estimasi_baca', key: 'estimasi_baca', width: 14 },
+			{ header: 'tokoh', key: 'tokoh', width: 28 },
+			{ header: 'gambar_cover', key: 'gambar_cover', width: 28 },
+			{ header: 'is_published', key: 'is_published', width: 14 }
+		];
+		wsTemplate.getRow(1).font = { bold: true };
 
-		XLSX.writeFile(wb, 'template-import-cerita-sumbawa.xlsx');
-		toast.success('Template Excel (.xlsx) berhasil diunduh.');
+		const sample = buildTemplateRows()[0];
+		wsTemplate.addRow({
+			judul: sample.judul,
+			slug: { formula: slugFormula('A2'), result: sample.slug },
+			kategori_slug: sample.kategori_slug,
+			sinopsis: sample.sinopsis,
+			isi_cerita: sample.isi_cerita,
+			badge_label: sample.badge_label,
+			estimasi_baca: sample.estimasi_baca,
+			tokoh: sample.tokoh,
+			gambar_cover: sample.gambar_cover,
+			is_published: sample.is_published
+		});
+
+		// Sheet 2: Daftar Kategori (Urutan: nama_kategori -> kategori_slug otomatis)
+		const wsKategori = wb.addWorksheet('Daftar Kategori');
+		wsKategori.columns = [
+			{ header: 'nama_kategori', key: 'nama_kategori', width: 28 },
+			{ header: 'kategori_slug', key: 'kategori_slug', width: 28 }
+		];
+		wsKategori.getRow(1).font = { bold: true };
+
+		const katItems =
+			kategoriList.length > 0
+				? kategoriList.map((k) => ({ nama: k.nama, slug: slugify(k.nama) }))
+				: [{ nama: 'Legenda Rakyat', slug: 'legenda-rakyat' }];
+
+		for (let i = 0; i < katItems.length; i++) {
+			const rowNum = i + 2;
+			wsKategori.addRow({
+				nama_kategori: katItems[i].nama,
+				kategori_slug: {
+					formula: slugFormula(`A${rowNum}`),
+					result: katItems[i].slug
+				}
+			});
+		}
+		for (let rowNum = katItems.length + 2; rowNum <= 50; rowNum++) {
+			wsKategori.getCell(`B${rowNum}`).value = {
+				formula: slugFormula(`A${rowNum}`)
+			};
+		}
+
+		// Formula slug otomatis & Dropdown Data Validation pada Template Cerita (baris 2..100)
+		for (let rowNum = 2; rowNum <= 100; rowNum++) {
+			if (rowNum > 2) {
+				wsTemplate.getCell(`B${rowNum}`).value = {
+					formula: slugFormula(`A${rowNum}`)
+				};
+			}
+			wsTemplate.getCell(`C${rowNum}`).dataValidation = {
+				type: 'list',
+				allowBlank: true,
+				formulae: ["='Daftar Kategori'!$B$2:$B$50"],
+				showErrorMessage: true,
+				errorTitle: 'Kategori tidak valid',
+				error: 'Pilih kategori_slug dari daftar dropdown.'
+			};
+			wsTemplate.getCell(`F${rowNum}`).dataValidation = {
+				type: 'list',
+				allowBlank: true,
+				formulae: ['"Pahlawan,Legenda,Asal Usul,Moral & Adat"']
+			};
+			wsTemplate.getCell(`J${rowNum}`).dataValidation = {
+				type: 'list',
+				allowBlank: true,
+				formulae: ['"true,false"']
+			};
+		}
+
+		const buffer = await wb.xlsx.writeBuffer();
+		const blob = new Blob([buffer], {
+			type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+		});
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = 'template-import-cerita-sumbawa.xlsx';
+		a.click();
+		URL.revokeObjectURL(url);
+		toast.success('Template Excel (.xlsx) dengan formula & dropdown berhasil diunduh.');
 	}
 
 	function downloadCsvTemplate() {
@@ -1425,12 +1516,6 @@
 				<div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
 					<div class="text-xs text-muted-foreground">
 						<p class="font-medium text-foreground">Unduh Template Import (Sesuai DB)</p>
-						<p class="mt-0.5">
-							Kolom: <code>judul</code>, <code>slug</code>, <code>kategori_slug</code>,
-							<code>sinopsis</code>, <code>isi_cerita</code>, <code>badge_label</code>,
-							<code>estimasi_baca</code>, <code>tokoh</code>, <code>gambar_cover</code>,
-							<code>is_published</code>
-						</p>
 					</div>
 					<div class="flex shrink-0 items-center gap-2">
 						<Button type="button" variant="outline" size="sm" onclick={downloadExcelTemplate}>
