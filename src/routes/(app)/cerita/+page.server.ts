@@ -13,9 +13,48 @@ type CeritaFormValues = {
 	badge_label: string;
 	estimasi_baca: number;
 	is_published: boolean;
+	tokoh: string[];
 };
 
 type FieldErrors = Partial<Record<keyof CeritaFormValues, string>>;
+
+function normalizeTokohList(raw: unknown): string[] {
+	let items: unknown[] = [];
+
+	if (Array.isArray(raw)) {
+		items = raw;
+	} else if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (!trimmed) return [];
+		try {
+			const parsed: unknown = JSON.parse(trimmed);
+			if (Array.isArray(parsed)) {
+				items = parsed;
+			} else {
+				return [];
+			}
+		} catch {
+			items = trimmed.split(',');
+		}
+	} else {
+		return [];
+	}
+
+	const seen = new Set<string>();
+	const result: string[] = [];
+
+	for (const entry of items) {
+		if (typeof entry !== 'string' && typeof entry !== 'number') continue;
+		const cleaned = String(entry).trim();
+		if (!cleaned) continue;
+		const key = cleaned.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		result.push(cleaned);
+	}
+
+	return result;
+}
 
 function slugify(text: string): string {
 	return text
@@ -44,6 +83,7 @@ function parseCeritaForm(formData: FormData): {
 	const estimasi_baca = Number.parseInt(estimasiRaw, 10);
 	const is_published =
 		formData.get('is_published') === 'true' || formData.get('is_published') === 'on';
+	const tokoh = normalizeTokohList(formData.get('tokoh'));
 
 	const fieldErrors: FieldErrors = {};
 
@@ -88,7 +128,8 @@ function parseCeritaForm(formData: FormData): {
 			gambar_cover,
 			badge_label,
 			estimasi_baca: Number.isNaN(estimasi_baca) ? 5 : estimasi_baca,
-			is_published
+			is_published,
+			tokoh
 		},
 		fieldErrors
 	};
@@ -114,8 +155,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 		};
 	}
 
+	const ceritaList: Cerita[] = (ceritaRes.data ?? []).map((row) => ({
+		...(row as Cerita),
+		tokoh: normalizeTokohList((row as { tokoh?: unknown }).tokoh)
+	}));
+
 	return {
-		ceritaList: (ceritaRes.data ?? []) as Cerita[],
+		ceritaList,
 		kategoriList: (kategoriRes.data ?? []) as Kategori[],
 		loadError: null as string | null
 	};
@@ -144,7 +190,8 @@ export const actions: Actions = {
 			gambar_cover: values.gambar_cover || null,
 			badge_label: values.badge_label || null,
 			estimasi_baca: values.estimasi_baca,
-			is_published: values.is_published
+			is_published: values.is_published,
+			tokoh: values.tokoh
 		});
 
 		if (error) {
@@ -202,6 +249,7 @@ export const actions: Actions = {
 				badge_label: values.badge_label || null,
 				estimasi_baca: values.estimasi_baca,
 				is_published: values.is_published,
+				tokoh: values.tokoh,
 				updated_at: new Date().toISOString()
 			})
 			.eq('id', values.id);

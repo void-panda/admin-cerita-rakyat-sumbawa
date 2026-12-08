@@ -77,6 +77,8 @@
 	let formBadgeLabel = $state('');
 	let formEstimasiBaca = $state<number>(5);
 	let formIsPublished = $state(true);
+	let formTokoh = $state<string[]>([]);
+	let tokohInput = $state('');
 
 	// Client-side validation errors
 	let clientErrors = $state<Record<string, string>>({});
@@ -114,7 +116,8 @@
 				!q ||
 				item.judul.toLowerCase().includes(q) ||
 				item.slug.toLowerCase().includes(q) ||
-				item.sinopsis.toLowerCase().includes(q);
+				item.sinopsis.toLowerCase().includes(q) ||
+				(item.tokoh ?? []).some((t) => t.toLowerCase().includes(q));
 			const matchesKategori =
 				selectedKategoriId === 'all' || item.kategori_id === selectedKategoriId;
 			const matchesStatus =
@@ -233,6 +236,59 @@
 		}
 	}
 
+	function addTokohTags(raw: string) {
+		const parts = raw
+			.split(',')
+			.map((p) => p.trim())
+			.filter(Boolean);
+		if (parts.length === 0) return;
+
+		const existingKeys = new Set(formTokoh.map((t) => t.toLowerCase()));
+		const next = [...formTokoh];
+		for (const part of parts) {
+			const key = part.toLowerCase();
+			if (!existingKeys.has(key)) {
+				existingKeys.add(key);
+				next.push(part);
+			}
+		}
+		formTokoh = next;
+	}
+
+	function commitTokohInput() {
+		if (!tokohInput.trim()) {
+			tokohInput = '';
+			return;
+		}
+		addTokohTags(tokohInput);
+		tokohInput = '';
+	}
+
+	function removeTokohTag(index: number) {
+		formTokoh = formTokoh.filter((_, i) => i !== index);
+	}
+
+	function handleTokohInput(event: Event) {
+		const val = (event.currentTarget as HTMLInputElement).value;
+		if (val.includes(',')) {
+			const segments = val.split(',');
+			const remainder = segments.pop() ?? '';
+			addTokohTags(segments.join(','));
+			tokohInput = remainder;
+		} else {
+			tokohInput = val;
+		}
+	}
+
+	function handleTokohKeydown(event: KeyboardEvent) {
+		if (event.key === 'Enter' || event.key === ',') {
+			event.preventDefault();
+			commitTokohInput();
+		} else if (event.key === 'Backspace' && !tokohInput && formTokoh.length > 0) {
+			formTokoh = formTokoh.slice(0, -1);
+		}
+	}
+
 	function openCreateModal() {
 		formMode = 'create';
 		slugManuallyEdited = false;
@@ -246,6 +302,8 @@
 		formBadgeLabel = '';
 		formEstimasiBaca = 5;
 		formIsPublished = true;
+		formTokoh = [];
+		tokohInput = '';
 		clientErrors = {};
 		formModalOpen = true;
 	}
@@ -263,6 +321,8 @@
 		formBadgeLabel = cerita.badge_label ?? '';
 		formEstimasiBaca = cerita.estimasi_baca || 5;
 		formIsPublished = cerita.is_published;
+		formTokoh = [...(cerita.tokoh ?? [])];
+		tokohInput = '';
 		clientErrors = {};
 		formModalOpen = true;
 	}
@@ -531,7 +591,7 @@
 							aria-label="Pilih semua cerita di halaman ini"
 						/>
 					</TableHead>
-					<TableHead class="w-[38%]">
+					<TableHead class="w-[30%]">
 						<button
 							type="button"
 							onclick={() => toggleSort('judul')}
@@ -567,6 +627,7 @@
 							{/if}
 						</button>
 					</TableHead>
+					<TableHead>Tokoh</TableHead>
 					<TableHead>
 						<button
 							type="button"
@@ -627,7 +688,7 @@
 			<TableBody>
 				{#if paginatedCerita.length === 0}
 					<TableRow>
-						<TableCell colspan={7} class="py-12 text-center">
+						<TableCell colspan={8} class="py-12 text-center">
 							<div class="mx-auto flex max-w-sm flex-col items-center gap-2">
 								<p class="text-sm font-medium text-foreground">
 									{ceritaList.length === 0
@@ -684,6 +745,32 @@
 
 							<TableCell class="text-sm text-muted-foreground">
 								{item.kategori?.nama ?? 'Umum'}
+							</TableCell>
+
+							<TableCell>
+								{#if item.tokoh && item.tokoh.length > 0}
+									<div
+										class="flex max-w-[200px] flex-wrap items-center gap-1"
+										title={item.tokoh.join(', ')}
+									>
+										{#each item.tokoh.slice(0, 2) as tokohNama (tokohNama)}
+											<span
+												class="inline-flex max-w-[105px] items-center truncate rounded-md bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground"
+											>
+												{tokohNama}
+											</span>
+										{/each}
+										{#if item.tokoh.length > 2}
+											<span
+												class="inline-flex items-center rounded-md border border-border bg-background px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground"
+											>
+												+{item.tokoh.length - 2}
+											</span>
+										{/if}
+									</div>
+								{:else}
+									<span class="text-xs text-muted-foreground">-</span>
+								{/if}
 							</TableCell>
 
 							<TableCell class="whitespace-nowrap text-sm tabular-nums text-muted-foreground">
@@ -808,7 +895,11 @@
 		<form
 			method="POST"
 			action={formMode === 'create' ? '?/create' : '?/update'}
-			use:enhance={({ cancel }) => {
+			use:enhance={({ formData, cancel }) => {
+				if (tokohInput.trim()) {
+					commitTokohInput();
+				}
+				formData.set('tokoh', JSON.stringify(formTokoh));
 				if (!validateClientForm()) {
 					toast.error('Mohon periksa kolom yang wajib diisi.');
 					cancel();
@@ -933,6 +1024,59 @@
 					{#if activeFieldErrors.gambar_cover}
 						<p class="text-xs text-destructive">{activeFieldErrors.gambar_cover}</p>
 					{/if}
+				</div>
+
+				<div class="space-y-2 sm:col-span-2">
+					<Label for="tokoh_input">Tokoh Cerita (Opsional)</Label>
+					<input type="hidden" name="tokoh" value={JSON.stringify(formTokoh)} />
+					{#if formTokoh.length > 0}
+						<div
+							class="flex flex-wrap gap-1.5 rounded-md border border-border bg-muted/30 p-2"
+							aria-label="Daftar tokoh cerita"
+						>
+							{#each formTokoh as tokohNama, idx (tokohNama)}
+								<span
+									class="inline-flex items-center gap-1 rounded-full border border-primary/20 bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary"
+								>
+									<span>{tokohNama}</span>
+									<button
+										type="button"
+										onclick={() => removeTokohTag(idx)}
+										disabled={submittingForm}
+										class="inline-flex h-4 w-4 items-center justify-center rounded-full text-primary/80 transition-colors hover:bg-primary/20 hover:text-primary"
+										aria-label="Hapus tokoh {tokohNama}"
+									>
+										<X class="h-3 w-3" />
+									</button>
+								</span>
+							{/each}
+						</div>
+					{/if}
+					<div class="flex items-center gap-2">
+						<Input
+							id="tokoh_input"
+							type="text"
+							placeholder="Ketik nama tokoh, lalu tekan Enter atau koma..."
+							value={tokohInput}
+							oninput={handleTokohInput}
+							onkeydown={handleTokohKeydown}
+							disabled={submittingForm}
+						/>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onclick={commitTokohInput}
+							disabled={submittingForm || !tokohInput.trim()}
+							class="shrink-0"
+						>
+							<Plus class="h-3.5 w-3.5" />
+							<span>Tambah</span>
+						</Button>
+					</div>
+					<p class="text-xs text-muted-foreground">
+						Tekan Enter, ketik koma (,), atau klik Tambah untuk menambahkan beberapa tokoh.
+					</p>
 				</div>
 
 				<div class="space-y-1.5 sm:col-span-2">

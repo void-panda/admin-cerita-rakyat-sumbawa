@@ -36,6 +36,7 @@ export type Cerita = {
 	estimasi_baca: number;
 	jumlah_dibaca: number;
 	is_published: boolean;
+	tokoh?: string[];
 	created_at: string;
 	updated_at: string;
 	kategori?: Kategori;
