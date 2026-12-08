@@ -1,0 +1,1134 @@
+<script lang="ts">
+	import { enhance } from '$app/forms';
+	import { untrack } from 'svelte';
+	import { toast } from 'svelte-sonner';
+	import {
+		ArrowDown,
+		ArrowUp,
+		ArrowUpDown,
+		BookOpen,
+		ChevronLeft,
+		ChevronRight,
+		Download,
+		Loader2,
+		Pencil,
+		Plus,
+		Search,
+		Trash2,
+		X
+	} from 'lucide-svelte';
+	import { Button } from '$lib/components/ui/button';
+	import { Card } from '$lib/components/ui/card';
+	import {
+		Dialog,
+		DialogContent,
+		DialogDescription,
+		DialogFooter,
+		DialogHeader,
+		DialogTitle
+	} from '$lib/components/ui/dialog';
+	import { Input } from '$lib/components/ui/input';
+	import { Label } from '$lib/components/ui/label';
+	import { Select } from '$lib/components/ui/select';
+	import {
+		Table,
+		TableBody,
+		TableCell,
+		TableHead,
+		TableHeader,
+		TableRow
+	} from '$lib/components/ui/table';
+	import { Textarea } from '$lib/components/ui/textarea';
+	import type { Cerita, Kategori } from '$lib/types/database';
+
+	let { data, form } = $props();
+
+	const ceritaList = $derived((data.ceritaList ?? []) as Cerita[]);
+	const kategoriList = $derived((data.kategoriList ?? []) as Kategori[]);
+
+	// Filter, sort & pagination state
+	let searchQuery = $state('');
+	let selectedKategoriId = $state<string>('all');
+	let selectedStatus = $state<'all' | 'published' | 'draft'>('all');
+	type SortKey = 'judul' | 'kategori' | 'dibaca' | 'status' | 'tanggal';
+	let sortKey = $state<SortKey>('tanggal');
+	let sortDir = $state<'asc' | 'desc'>('desc');
+	let currentPage = $state(1);
+	const pageSize = 10;
+
+	// Row selection
+	let selectedIds = $state<string[]>([]);
+	let bulkDeleteModalOpen = $state(false);
+	let submittingBulk = $state(false);
+
+	// Form modal state (Tambah / Ubah)
+	let formModalOpen = $state(false);
+	let formMode = $state<'create' | 'edit'>('create');
+	let slugManuallyEdited = $state(false);
+	let submittingForm = $state(false);
+
+	let formId = $state('');
+	let formJudul = $state('');
+	let formSlug = $state('');
+	let formKategoriId = $state('');
+	let formSinopsis = $state('');
+	let formIsiCerita = $state('');
+	let formGambarCover = $state('');
+	let formBadgeLabel = $state('');
+	let formEstimasiBaca = $state<number>(5);
+	let formIsPublished = $state(true);
+
+	// Client-side validation errors
+	let clientErrors = $state<Record<string, string>>({});
+
+	// Delete confirmation modal state
+	let deleteModalOpen = $state(false);
+	let deleteTarget = $state<Cerita | null>(null);
+	let submittingDelete = $state(false);
+
+	// Track broken cover images
+	let brokenImages = $state<Record<string, boolean>>({});
+
+	// Load error toast
+	let shownLoadError = $state<string | null>(null);
+	$effect(() => {
+		if (data.loadError && untrack(() => shownLoadError) !== data.loadError) {
+			shownLoadError = data.loadError;
+			toast.error(data.loadError);
+		}
+	});
+
+	// Statistics
+	const totalCerita = $derived(ceritaList.length);
+	const publishedCount = $derived(ceritaList.filter((c) => c.is_published).length);
+	const draftCount = $derived(ceritaList.filter((c) => !c.is_published).length);
+	const totalDibaca = $derived(
+		ceritaList.reduce((sum, c) => sum + (Number(c.jumlah_dibaca) || 0), 0)
+	);
+
+	// Filtered & sorted list
+	const filteredCerita = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		const filtered = ceritaList.filter((item) => {
+			const matchesSearch =
+				!q ||
+				item.judul.toLowerCase().includes(q) ||
+				item.slug.toLowerCase().includes(q) ||
+				item.sinopsis.toLowerCase().includes(q);
+			const matchesKategori =
+				selectedKategoriId === 'all' || item.kategori_id === selectedKategoriId;
+			const matchesStatus =
+				selectedStatus === 'all' ||
+				(selectedStatus === 'published' && item.is_published) ||
+				(selectedStatus === 'draft' && !item.is_published);
+			return matchesSearch && matchesKategori && matchesStatus;
+		});
+
+		const dir = sortDir === 'asc' ? 1 : -1;
+		return [...filtered].sort((a, b) => {
+			if (sortKey === 'judul') return a.judul.localeCompare(b.judul, 'id') * dir;
+			if (sortKey === 'kategori') {
+				return (a.kategori?.nama ?? '').localeCompare(b.kategori?.nama ?? '', 'id') * dir;
+			}
+			if (sortKey === 'dibaca') {
+				return ((a.jumlah_dibaca || 0) - (b.jumlah_dibaca || 0)) * dir;
+			}
+			if (sortKey === 'status') {
+				return (Number(a.is_published) - Number(b.is_published)) * dir;
+			}
+			return a.created_at.localeCompare(b.created_at) * dir;
+		});
+	});
+
+	const totalPages = $derived(Math.max(1, Math.ceil(filteredCerita.length / pageSize)));
+
+	$effect(() => {
+		if (currentPage > totalPages) {
+			currentPage = totalPages;
+		}
+	});
+
+	const paginatedCerita = $derived.by(() => {
+		const start = (currentPage - 1) * pageSize;
+		return filteredCerita.slice(start, start + pageSize);
+	});
+
+	const allPageSelected = $derived(
+		paginatedCerita.length > 0 && paginatedCerita.every((c) => selectedIds.includes(c.id))
+	);
+
+	const showingFrom = $derived(filteredCerita.length === 0 ? 0 : (currentPage - 1) * pageSize + 1);
+	const showingTo = $derived(Math.min(currentPage * pageSize, filteredCerita.length));
+
+	const activeFieldErrors = $derived.by(() => {
+		const serverErrors =
+			form && 'fieldErrors' in form && form.fieldErrors
+				? (form.fieldErrors as Record<string, string>)
+				: {};
+		return { ...serverErrors, ...clientErrors };
+	});
+
+	function toggleSort(key: SortKey) {
+		if (sortKey === key) {
+			sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+		} else {
+			sortKey = key;
+			sortDir = key === 'tanggal' || key === 'dibaca' ? 'desc' : 'asc';
+		}
+		currentPage = 1;
+	}
+
+	function toggleSelectAll() {
+		if (allPageSelected) {
+			const pageIds = new Set(paginatedCerita.map((c) => c.id));
+			selectedIds = selectedIds.filter((id) => !pageIds.has(id));
+		} else {
+			const merged = new Set(selectedIds);
+			for (const c of paginatedCerita) {
+				merged.add(c.id);
+			}
+			selectedIds = Array.from(merged);
+		}
+	}
+
+	function toggleSelectOne(id: string) {
+		if (selectedIds.includes(id)) {
+			selectedIds = selectedIds.filter((item) => item !== id);
+		} else {
+			selectedIds = [...selectedIds, id];
+		}
+	}
+
+	function slugify(text: string): string {
+		return text
+			.toLowerCase()
+			.trim()
+			.replace(/[^a-z0-9\s-]/g, '')
+			.replace(/\s+/g, '-')
+			.replace(/-+/g, '-')
+			.replace(/^-|-$/g, '');
+	}
+
+	function handleJudulInput(event: Event) {
+		const target = event.currentTarget as HTMLInputElement;
+		formJudul = target.value;
+		if (formMode === 'create' && !slugManuallyEdited) {
+			formSlug = slugify(formJudul);
+		}
+		if (clientErrors.judul) {
+			const next = { ...clientErrors };
+			delete next.judul;
+			clientErrors = next;
+		}
+	}
+
+	function handleSlugInput(event: Event) {
+		const target = event.currentTarget as HTMLInputElement;
+		formSlug = target.value;
+		slugManuallyEdited = true;
+		if (clientErrors.slug) {
+			const next = { ...clientErrors };
+			delete next.slug;
+			clientErrors = next;
+		}
+	}
+
+	function openCreateModal() {
+		formMode = 'create';
+		slugManuallyEdited = false;
+		formId = '';
+		formJudul = '';
+		formSlug = '';
+		formKategoriId = kategoriList[0]?.id ?? '';
+		formSinopsis = '';
+		formIsiCerita = '';
+		formGambarCover = '';
+		formBadgeLabel = '';
+		formEstimasiBaca = 5;
+		formIsPublished = true;
+		clientErrors = {};
+		formModalOpen = true;
+	}
+
+	function openEditModal(cerita: Cerita) {
+		formMode = 'edit';
+		slugManuallyEdited = true;
+		formId = cerita.id;
+		formJudul = cerita.judul;
+		formSlug = cerita.slug;
+		formKategoriId = cerita.kategori_id;
+		formSinopsis = cerita.sinopsis;
+		formIsiCerita = cerita.isi_cerita;
+		formGambarCover = cerita.gambar_cover ?? '';
+		formBadgeLabel = cerita.badge_label ?? '';
+		formEstimasiBaca = cerita.estimasi_baca || 5;
+		formIsPublished = cerita.is_published;
+		clientErrors = {};
+		formModalOpen = true;
+	}
+
+	function openDeleteModal(cerita: Cerita) {
+		deleteTarget = cerita;
+		deleteModalOpen = true;
+	}
+
+	function validateClientForm(): boolean {
+		const errors: Record<string, string> = {};
+		if (!formJudul.trim()) {
+			errors.judul = 'Judul cerita wajib diisi.';
+		} else if (formJudul.trim().length < 3) {
+			errors.judul = 'Judul cerita minimal 3 karakter.';
+		}
+		if (!slugify(formSlug || formJudul)) {
+			errors.slug = 'Slug URL wajib diisi.';
+		}
+		if (!formKategoriId) {
+			errors.kategori_id = 'Kategori cerita wajib dipilih.';
+		}
+		if (!formSinopsis.trim()) {
+			errors.sinopsis = 'Sinopsis cerita wajib diisi.';
+		}
+		if (!formIsiCerita.trim()) {
+			errors.isi_cerita = 'Isi naskah cerita wajib diisi.';
+		}
+		if (!formEstimasiBaca || Number(formEstimasiBaca) < 1) {
+			errors.estimasi_baca = 'Estimasi waktu baca minimal 1 menit.';
+		}
+		if (
+			formGambarCover.trim() &&
+			!/^https?:\/\/.+/i.test(formGambarCover.trim()) &&
+			!formGambarCover.trim().startsWith('/')
+		) {
+			errors.gambar_cover = 'URL gambar cover harus diawali http://, https://, atau /.';
+		}
+
+		clientErrors = errors;
+		return Object.keys(errors).length === 0;
+	}
+
+	function formatDate(dateStr: string): string {
+		if (!dateStr) return '-';
+		try {
+			return new Intl.DateTimeFormat('id-ID', {
+				day: '2-digit',
+				month: 'short',
+				year: 'numeric'
+			}).format(new Date(dateStr));
+		} catch {
+			return dateStr;
+		}
+	}
+
+	function resetFilters() {
+		searchQuery = '';
+		selectedKategoriId = 'all';
+		selectedStatus = 'all';
+		currentPage = 1;
+	}
+
+	function exportCsv() {
+		const headers = [
+			'Judul',
+			'Slug',
+			'Kategori',
+			'Status',
+			'Estimasi Baca (Menit)',
+			'Jumlah Dibaca',
+			'Tanggal Dibuat'
+		];
+		const escapeCsv = (val: string | number) => {
+			const str = String(val ?? '');
+			return `"${str.replace(/"/g, '""')}"`;
+		};
+		const rows = filteredCerita.map((c) => [
+			escapeCsv(c.judul),
+			escapeCsv(c.slug),
+			escapeCsv(c.kategori?.nama ?? '-'),
+			escapeCsv(c.is_published ? 'Terbit' : 'Draft'),
+			escapeCsv(c.estimasi_baca),
+			escapeCsv(c.jumlah_dibaca),
+			escapeCsv(formatDate(c.created_at))
+		]);
+		const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+		const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `data-cerita-sumbawa-${new Date().toISOString().slice(0, 10)}.csv`;
+		a.click();
+		URL.revokeObjectURL(url);
+		toast.success('File CSV berhasil diunduh.');
+	}
+</script>
+
+<svelte:head>
+	<title>Cerita Rakyat — Admin</title>
+</svelte:head>
+
+<div class="mx-auto max-w-7xl space-y-5">
+	<!-- Page Header -->
+	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+		<h1 class="text-2xl font-semibold tracking-tight text-foreground">Cerita Rakyat</h1>
+
+		<div class="flex items-center gap-2">
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onclick={exportCsv}
+				disabled={filteredCerita.length === 0}
+			>
+				<Download class="h-4 w-4" />
+				<span>Ekspor CSV</span>
+			</Button>
+			<Button type="button" size="sm" onclick={openCreateModal}>
+				<Plus class="h-4 w-4" />
+				<span>Tambah Cerita</span>
+			</Button>
+		</div>
+	</div>
+
+	<!-- Ringkasan Statistik Ringkas -->
+	<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+		<div class="rounded-lg border border-border bg-card px-4 py-3">
+			<p class="text-xs font-medium text-muted-foreground">Total Cerita</p>
+			<p class="mt-1 text-2xl font-semibold tabular-nums text-foreground">{totalCerita}</p>
+		</div>
+		<div class="rounded-lg border border-border bg-card px-4 py-3">
+			<p class="text-xs font-medium text-muted-foreground">Terbit</p>
+			<p class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700">{publishedCount}</p>
+		</div>
+		<div class="rounded-lg border border-border bg-card px-4 py-3">
+			<p class="text-xs font-medium text-muted-foreground">Draft</p>
+			<p class="mt-1 text-2xl font-semibold tabular-nums text-amber-700">{draftCount}</p>
+		</div>
+		<div class="rounded-lg border border-border bg-card px-4 py-3">
+			<p class="text-xs font-medium text-muted-foreground">Total Dibaca</p>
+			<p class="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+				{totalDibaca.toLocaleString('id-ID')}
+			</p>
+		</div>
+	</div>
+
+	<!-- Toolbar: 1 Baris Fokus -->
+	<div class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+		<div class="flex flex-wrap items-center gap-2">
+			<div class="relative w-full sm:w-64">
+				<Search
+					class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+				/>
+				<Input
+					type="search"
+					placeholder="Cari judul atau sinopsis..."
+					value={searchQuery}
+					oninput={(e) => {
+						searchQuery = (e.currentTarget as HTMLInputElement).value;
+						currentPage = 1;
+					}}
+					class="h-9 pl-9 text-sm"
+					aria-label="Cari cerita"
+				/>
+			</div>
+
+			<div class="inline-flex flex-wrap items-center gap-1 border-b border-border lg:border-b-0">
+				<button
+					type="button"
+					onclick={() => {
+						selectedKategoriId = 'all';
+						currentPage = 1;
+					}}
+					class={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+						selectedKategoriId === 'all'
+							? 'bg-primary text-primary-foreground'
+							: 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+					}`}
+				>
+					Semua
+				</button>
+				{#each kategoriList as kat (kat.id)}
+					<button
+						type="button"
+						onclick={() => {
+							selectedKategoriId = kat.id;
+							currentPage = 1;
+						}}
+						class={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+							selectedKategoriId === kat.id
+								? 'bg-primary text-primary-foreground'
+								: 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+						}`}
+					>
+						{kat.nama}
+					</button>
+				{/each}
+			</div>
+		</div>
+
+		<div class="w-full sm:w-40">
+			<Select
+				value={selectedStatus}
+				onchange={(e) => {
+					selectedStatus = (e.currentTarget as HTMLSelectElement).value as
+						| 'all'
+						| 'published'
+						| 'draft';
+					currentPage = 1;
+				}}
+				class="h-9 text-xs"
+				aria-label="Filter status cerita"
+			>
+				<option value="all">Semua Status</option>
+				<option value="published">Terbit</option>
+				<option value="draft">Draft</option>
+			</Select>
+		</div>
+	</div>
+
+	<!-- Bulk Selection Bar -->
+	{#if selectedIds.length > 0}
+		<div
+			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/70 px-3.5 py-2 text-sm"
+		>
+			<span class="font-medium tabular-nums text-foreground">
+				{selectedIds.length} cerita dipilih
+			</span>
+			<div class="flex items-center gap-2">
+				<Button
+					type="button"
+					variant="destructive"
+					size="sm"
+					onclick={() => (bulkDeleteModalOpen = true)}
+					disabled={submittingBulk}
+				>
+					<Trash2 class="h-3.5 w-3.5" />
+					<span>Hapus Terpilih</span>
+				</Button>
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					onclick={() => (selectedIds = [])}
+					disabled={submittingBulk}
+				>
+					<X class="h-3.5 w-3.5" />
+					<span>Batal</span>
+				</Button>
+			</div>
+		</div>
+	{/if}
+
+	<!-- Tabel Daftar Cerita -->
+	<Card class="overflow-hidden">
+		<Table>
+			<TableHeader>
+				<TableRow class="bg-muted/40 hover:bg-muted/40">
+					<TableHead class="w-10">
+						<input
+							type="checkbox"
+							checked={allPageSelected}
+							onchange={toggleSelectAll}
+							class="h-4 w-4 rounded border-input accent-primary"
+							aria-label="Pilih semua cerita di halaman ini"
+						/>
+					</TableHead>
+					<TableHead class="w-[38%]">
+						<button
+							type="button"
+							onclick={() => toggleSort('judul')}
+							class="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground"
+						>
+							<span>Judul</span>
+							{#if sortKey === 'judul'}
+								{#if sortDir === 'asc'}
+									<ArrowUp class="h-3.5 w-3.5 text-foreground" />
+								{:else}
+									<ArrowDown class="h-3.5 w-3.5 text-foreground" />
+								{/if}
+							{:else}
+								<ArrowUpDown class="h-3.5 w-3.5 opacity-40" />
+							{/if}
+						</button>
+					</TableHead>
+					<TableHead>
+						<button
+							type="button"
+							onclick={() => toggleSort('kategori')}
+							class="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground"
+						>
+							<span>Kategori</span>
+							{#if sortKey === 'kategori'}
+								{#if sortDir === 'asc'}
+									<ArrowUp class="h-3.5 w-3.5 text-foreground" />
+								{:else}
+									<ArrowDown class="h-3.5 w-3.5 text-foreground" />
+								{/if}
+							{:else}
+								<ArrowUpDown class="h-3.5 w-3.5 opacity-40" />
+							{/if}
+						</button>
+					</TableHead>
+					<TableHead>
+						<button
+							type="button"
+							onclick={() => toggleSort('dibaca')}
+							class="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground"
+						>
+							<span>Dibaca</span>
+							{#if sortKey === 'dibaca'}
+								{#if sortDir === 'asc'}
+									<ArrowUp class="h-3.5 w-3.5 text-foreground" />
+								{:else}
+									<ArrowDown class="h-3.5 w-3.5 text-foreground" />
+								{/if}
+							{:else}
+								<ArrowUpDown class="h-3.5 w-3.5 opacity-40" />
+							{/if}
+						</button>
+					</TableHead>
+					<TableHead>
+						<button
+							type="button"
+							onclick={() => toggleSort('status')}
+							class="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground"
+						>
+							<span>Status</span>
+							{#if sortKey === 'status'}
+								{#if sortDir === 'asc'}
+									<ArrowUp class="h-3.5 w-3.5 text-foreground" />
+								{:else}
+									<ArrowDown class="h-3.5 w-3.5 text-foreground" />
+								{/if}
+							{:else}
+								<ArrowUpDown class="h-3.5 w-3.5 opacity-40" />
+							{/if}
+						</button>
+					</TableHead>
+					<TableHead>
+						<button
+							type="button"
+							onclick={() => toggleSort('tanggal')}
+							class="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground"
+						>
+							<span>Tanggal</span>
+							{#if sortKey === 'tanggal'}
+								{#if sortDir === 'asc'}
+									<ArrowUp class="h-3.5 w-3.5 text-foreground" />
+								{:else}
+									<ArrowDown class="h-3.5 w-3.5 text-foreground" />
+								{/if}
+							{:else}
+								<ArrowUpDown class="h-3.5 w-3.5 opacity-40" />
+							{/if}
+						</button>
+					</TableHead>
+					<TableHead class="text-right">Aksi</TableHead>
+				</TableRow>
+			</TableHeader>
+			<TableBody>
+				{#if paginatedCerita.length === 0}
+					<TableRow>
+						<TableCell colspan={7} class="py-12 text-center">
+							<div class="mx-auto flex max-w-sm flex-col items-center gap-2">
+								<p class="text-sm font-medium text-foreground">
+									{ceritaList.length === 0
+										? 'Belum ada data cerita'
+										: 'Tidak ada cerita yang cocok'}
+								</p>
+								{#if ceritaList.length === 0}
+									<Button type="button" size="sm" class="mt-1" onclick={openCreateModal}>
+										<Plus class="h-4 w-4" />
+										<span>Tambah Cerita</span>
+									</Button>
+								{:else}
+									<Button type="button" variant="outline" size="sm" class="mt-1" onclick={resetFilters}>
+										Reset Filter
+									</Button>
+								{/if}
+							</div>
+						</TableCell>
+					</TableRow>
+				{:else}
+					{#each paginatedCerita as item (item.id)}
+						<TableRow class={selectedIds.includes(item.id) ? 'bg-primary/5' : ''}>
+							<TableCell>
+								<input
+									type="checkbox"
+									checked={selectedIds.includes(item.id)}
+									onchange={() => toggleSelectOne(item.id)}
+									class="h-4 w-4 rounded border-input accent-primary"
+									aria-label="Pilih {item.judul}"
+								/>
+							</TableCell>
+
+							<TableCell>
+								<div class="flex items-center gap-3">
+									<div
+										class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-secondary"
+									>
+										{#if item.gambar_cover && !brokenImages[item.id]}
+											<img
+												src={item.gambar_cover}
+												alt={item.judul}
+												class="h-full w-full object-cover"
+												onerror={() => {
+													brokenImages = { ...brokenImages, [item.id]: true };
+												}}
+											/>
+										{:else}
+											<BookOpen class="h-4 w-4 text-muted-foreground" />
+										{/if}
+									</div>
+									<span class="truncate font-medium text-foreground">{item.judul}</span>
+								</div>
+							</TableCell>
+
+							<TableCell class="text-sm text-muted-foreground">
+								{item.kategori?.nama ?? 'Umum'}
+							</TableCell>
+
+							<TableCell class="whitespace-nowrap text-sm tabular-nums text-muted-foreground">
+								{item.jumlah_dibaca}x · {item.estimasi_baca} mnt
+							</TableCell>
+
+							<TableCell>
+								{#if item.is_published}
+									<span class="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+										<span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+										Terbit
+									</span>
+								{:else}
+									<span class="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+										<span class="h-1.5 w-1.5 rounded-full bg-slate-400"></span>
+										Draft
+									</span>
+								{/if}
+							</TableCell>
+
+							<TableCell class="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
+								{formatDate(item.created_at)}
+							</TableCell>
+
+							<TableCell class="text-right">
+								<div class="inline-flex items-center justify-end gap-1">
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon"
+										class="h-8 w-8 text-muted-foreground hover:text-foreground"
+										onclick={() => openEditModal(item)}
+										aria-label="Ubah {item.judul}"
+										title="Ubah"
+									>
+										<Pencil class="h-4 w-4" />
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon"
+										class="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+										onclick={() => openDeleteModal(item)}
+										aria-label="Hapus {item.judul}"
+										title="Hapus"
+									>
+										<Trash2 class="h-4 w-4" />
+									</Button>
+								</div>
+							</TableCell>
+						</TableRow>
+					{/each}
+				{/if}
+			</TableBody>
+		</Table>
+
+		<!-- Pagination Footer -->
+		{#if filteredCerita.length > 0}
+			<div
+				class="flex flex-col items-center justify-between gap-3 border-t border-border px-4 py-3 sm:flex-row"
+			>
+				<p class="text-xs tabular-nums text-muted-foreground">
+					Menampilkan {showingFrom}–{showingTo} dari {filteredCerita.length} cerita
+				</p>
+
+				<div class="flex items-center gap-1.5">
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={currentPage <= 1}
+						onclick={() => (currentPage = Math.max(1, currentPage - 1))}
+					>
+						<ChevronLeft class="h-3.5 w-3.5" />
+						<span>Sebelumnya</span>
+					</Button>
+
+					{#each Array.from({ length: totalPages }, (_, i) => i + 1) as pageNum (pageNum)}
+						<button
+							type="button"
+							onclick={() => (currentPage = pageNum)}
+							class={`h-8 min-w-[2rem] rounded-md px-2 text-xs font-medium tabular-nums transition-colors ${
+								currentPage === pageNum
+									? 'bg-primary text-primary-foreground'
+									: 'border border-input bg-card text-foreground hover:bg-secondary'
+							}`}
+						>
+							{pageNum}
+						</button>
+					{/each}
+
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={currentPage >= totalPages}
+						onclick={() => (currentPage = Math.min(totalPages, currentPage + 1))}
+					>
+						<span>Selanjutnya</span>
+						<ChevronRight class="h-3.5 w-3.5" />
+					</Button>
+				</div>
+			</div>
+		{/if}
+	</Card>
+</div>
+
+<!-- Modal Tambah / Ubah Cerita -->
+<Dialog bind:open={formModalOpen}>
+	<DialogContent class="max-h-[90vh] max-w-2xl overflow-y-auto">
+		<DialogHeader>
+			<DialogTitle>
+				{formMode === 'create' ? 'Tambah Cerita Rakyat' : 'Ubah Cerita'}
+			</DialogTitle>
+			<DialogDescription>
+				{formMode === 'create'
+					? 'Isi metadata dan naskah cerita untuk ditambahkan.'
+					: 'Perbarui metadata atau naskah cerita yang dipilih.'}
+			</DialogDescription>
+		</DialogHeader>
+
+		<form
+			method="POST"
+			action={formMode === 'create' ? '?/create' : '?/update'}
+			use:enhance={({ cancel }) => {
+				if (!validateClientForm()) {
+					toast.error('Mohon periksa kolom yang wajib diisi.');
+					cancel();
+					return;
+				}
+				submittingForm = true;
+				return async ({ result, update }) => {
+					submittingForm = false;
+					await update();
+					if (result.type === 'success') {
+						const msg =
+							(result.data as { message?: string } | undefined)?.message ??
+							'Cerita berhasil disimpan.';
+						toast.success(msg);
+						formModalOpen = false;
+					} else if (result.type === 'failure') {
+						const msg =
+							(result.data as { error?: string } | undefined)?.error ??
+							'Gagal menyimpan cerita.';
+						toast.error(msg);
+					}
+				};
+			}}
+			class="space-y-4"
+		>
+			{#if formMode === 'edit'}
+				<input type="hidden" name="id" value={formId} />
+			{/if}
+
+			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+				<div class="space-y-1.5 sm:col-span-2">
+					<Label for="judul">Judul Cerita <span class="text-destructive">*</span></Label>
+					<Input
+						id="judul"
+						name="judul"
+						placeholder="Contoh: Putri Danau Tano"
+						value={formJudul}
+						oninput={handleJudulInput}
+						disabled={submittingForm}
+						required
+					/>
+					{#if activeFieldErrors.judul}
+						<p class="text-xs text-destructive">{activeFieldErrors.judul}</p>
+					{/if}
+				</div>
+
+				<div class="space-y-1.5">
+					<Label for="slug">Slug URL <span class="text-destructive">*</span></Label>
+					<Input
+						id="slug"
+						name="slug"
+						placeholder="putri-danau-tano"
+						value={formSlug}
+						oninput={handleSlugInput}
+						disabled={submittingForm}
+						required
+					/>
+					{#if activeFieldErrors.slug}
+						<p class="text-xs text-destructive">{activeFieldErrors.slug}</p>
+					{/if}
+				</div>
+
+				<div class="space-y-1.5">
+					<Label for="kategori_id">Kategori <span class="text-destructive">*</span></Label>
+					<Select
+						id="kategori_id"
+						name="kategori_id"
+						bind:value={formKategoriId}
+						disabled={submittingForm}
+						required
+					>
+						<option value="" disabled>Pilih kategori</option>
+						{#each kategoriList as kat (kat.id)}
+							<option value={kat.id}>{kat.nama}</option>
+						{/each}
+					</Select>
+					{#if activeFieldErrors.kategori_id}
+						<p class="text-xs text-destructive">{activeFieldErrors.kategori_id}</p>
+					{/if}
+				</div>
+
+				<div class="space-y-1.5">
+					<Label for="estimasi_baca">
+						Estimasi Baca (Menit) <span class="text-destructive">*</span>
+					</Label>
+					<Input
+						id="estimasi_baca"
+						name="estimasi_baca"
+						type="number"
+						min="1"
+						max="120"
+						bind:value={formEstimasiBaca}
+						disabled={submittingForm}
+						required
+					/>
+					{#if activeFieldErrors.estimasi_baca}
+						<p class="text-xs text-destructive">{activeFieldErrors.estimasi_baca}</p>
+					{/if}
+				</div>
+
+				<div class="space-y-1.5">
+					<Label for="badge_label">Label Sorotan (Opsional)</Label>
+					<Input
+						id="badge_label"
+						name="badge_label"
+						placeholder="Contoh: PILIHAN, POPULER"
+						bind:value={formBadgeLabel}
+						disabled={submittingForm}
+					/>
+				</div>
+
+				<div class="space-y-1.5 sm:col-span-2">
+					<Label for="gambar_cover">URL Gambar Sampul (Opsional)</Label>
+					<Input
+						id="gambar_cover"
+						name="gambar_cover"
+						type="text"
+						placeholder="https://... atau /images/cover.jpg"
+						bind:value={formGambarCover}
+						disabled={submittingForm}
+					/>
+					{#if activeFieldErrors.gambar_cover}
+						<p class="text-xs text-destructive">{activeFieldErrors.gambar_cover}</p>
+					{/if}
+				</div>
+
+				<div class="space-y-1.5 sm:col-span-2">
+					<Label for="sinopsis">Sinopsis <span class="text-destructive">*</span></Label>
+					<Textarea
+						id="sinopsis"
+						name="sinopsis"
+						rows={3}
+						placeholder="Ringkasan singkat alur cerita..."
+						bind:value={formSinopsis}
+						disabled={submittingForm}
+						required
+					/>
+					{#if activeFieldErrors.sinopsis}
+						<p class="text-xs text-destructive">{activeFieldErrors.sinopsis}</p>
+					{/if}
+				</div>
+
+				<div class="space-y-1.5 sm:col-span-2">
+					<Label for="isi_cerita">Isi Naskah <span class="text-destructive">*</span></Label>
+					<Textarea
+						id="isi_cerita"
+						name="isi_cerita"
+						rows={8}
+						placeholder="Tulis naskah lengkap cerita di sini..."
+						bind:value={formIsiCerita}
+						disabled={submittingForm}
+						required
+					/>
+					{#if activeFieldErrors.isi_cerita}
+						<p class="text-xs text-destructive">{activeFieldErrors.isi_cerita}</p>
+					{/if}
+				</div>
+
+				<div class="space-y-1.5 sm:col-span-2">
+					<Label for="status_publikasi">Status</Label>
+					<input type="hidden" name="is_published" value={formIsPublished ? 'true' : 'false'} />
+					<Select
+						id="status_publikasi"
+						value={formIsPublished ? 'true' : 'false'}
+						disabled={submittingForm}
+						onchange={(e) => {
+							formIsPublished = (e.currentTarget as HTMLSelectElement).value === 'true';
+						}}
+					>
+						<option value="true">Terbit</option>
+						<option value="false">Draft</option>
+					</Select>
+				</div>
+			</div>
+
+			<DialogFooter class="pt-2">
+				<Button
+					type="button"
+					variant="outline"
+					onclick={() => (formModalOpen = false)}
+					disabled={submittingForm}
+				>
+					Batal
+				</Button>
+				<Button type="submit" disabled={submittingForm}>
+					{#if submittingForm}
+						<Loader2 class="h-4 w-4 animate-spin" />
+						<span>Menyimpan...</span>
+					{:else if formMode === 'create'}
+						<span>Simpan Cerita</span>
+					{:else}
+						<span>Simpan Perubahan</span>
+					{/if}
+				</Button>
+			</DialogFooter>
+		</form>
+	</DialogContent>
+</Dialog>
+
+<!-- Dialog Konfirmasi Hapus -->
+<Dialog bind:open={deleteModalOpen}>
+	<DialogContent class="max-w-md">
+		<DialogHeader>
+			<DialogTitle>Hapus Cerita</DialogTitle>
+			<DialogDescription>
+				Hapus cerita <span class="font-semibold text-foreground">"{deleteTarget?.judul}"</span>?
+				Tindakan ini tidak dapat dibatalkan.
+			</DialogDescription>
+		</DialogHeader>
+
+		<form
+			method="POST"
+			action="?/delete"
+			use:enhance={() => {
+				submittingDelete = true;
+				return async ({ result, update }) => {
+					submittingDelete = false;
+					await update();
+					if (result.type === 'success') {
+						const msg =
+							(result.data as { message?: string } | undefined)?.message ??
+							'Cerita berhasil dihapus.';
+						toast.success(msg);
+						if (deleteTarget) {
+							selectedIds = selectedIds.filter((id) => id !== deleteTarget?.id);
+						}
+						deleteModalOpen = false;
+						deleteTarget = null;
+					} else if (result.type === 'failure') {
+						const msg =
+							(result.data as { error?: string } | undefined)?.error ??
+							'Gagal menghapus cerita.';
+						toast.error(msg);
+					}
+				};
+			}}
+		>
+			<input type="hidden" name="id" value={deleteTarget?.id ?? ''} />
+			<input type="hidden" name="judul" value={deleteTarget?.judul ?? ''} />
+
+			<DialogFooter class="mt-2">
+				<Button
+					type="button"
+					variant="outline"
+					onclick={() => {
+						deleteModalOpen = false;
+						deleteTarget = null;
+					}}
+					disabled={submittingDelete}
+				>
+					Batal
+				</Button>
+				<Button type="submit" variant="destructive" disabled={submittingDelete}>
+					{#if submittingDelete}
+						<Loader2 class="h-4 w-4 animate-spin" />
+						<span>Menghapus...</span>
+					{:else}
+						<span>Ya, Hapus</span>
+					{/if}
+				</Button>
+			</DialogFooter>
+		</form>
+	</DialogContent>
+</Dialog>
+
+<!-- Dialog Konfirmasi Hapus Massal -->
+<Dialog bind:open={bulkDeleteModalOpen}>
+	<DialogContent class="max-w-md">
+		<DialogHeader>
+			<DialogTitle>Hapus {selectedIds.length} Cerita</DialogTitle>
+			<DialogDescription>
+				Hapus {selectedIds.length} cerita yang dipilih secara permanen? Tindakan ini tidak dapat
+				dibatalkan.
+			</DialogDescription>
+		</DialogHeader>
+
+		<form
+			method="POST"
+			action="?/bulkDelete"
+			use:enhance={() => {
+				submittingBulk = true;
+				return async ({ result, update }) => {
+					submittingBulk = false;
+					await update();
+					if (result.type === 'success') {
+						const msg =
+							(result.data as { message?: string } | undefined)?.message ??
+							'Cerita terpilih berhasil dihapus.';
+						toast.success(msg);
+						selectedIds = [];
+						bulkDeleteModalOpen = false;
+					} else if (result.type === 'failure') {
+						const msg =
+							(result.data as { error?: string } | undefined)?.error ??
+							'Gagal menghapus cerita terpilih.';
+						toast.error(msg);
+					}
+				};
+			}}
+		>
+			<input type="hidden" name="ids" value={selectedIds.join(',')} />
+
+			<DialogFooter class="mt-2">
+				<Button
+					type="button"
+					variant="outline"
+					onclick={() => (bulkDeleteModalOpen = false)}
+					disabled={submittingBulk}
+				>
+					Batal
+				</Button>
+				<Button type="submit" variant="destructive" disabled={submittingBulk}>
+					{#if submittingBulk}
+						<Loader2 class="h-4 w-4 animate-spin" />
+						<span>Menghapus...</span>
+					{:else}
+						<span>Ya, Hapus Semua</span>
+					{/if}
+				</Button>
+			</DialogFooter>
+		</form>
+	</DialogContent>
+</Dialog>
