@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
-	import { tick, untrack } from 'svelte';
+	import { applyAction, deserialize, enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
+	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import ExcelJS from 'exceljs';
 	import * as XLSX from 'xlsx';
@@ -97,8 +98,9 @@
 	let formTokoh = $state<string[]>([]);
 	let tokohInput = $state('');
 
-	// Client-side validation errors
+	// Client-side & submission validation errors
 	let clientErrors = $state<Record<string, string>>({});
+	let serverFieldErrors = $state<Record<string, string>>({});
 
 	// Delete confirmation modal state
 	let deleteModalOpen = $state(false);
@@ -109,7 +111,6 @@
 	let brokenImages = $state<Record<string, boolean>>({});
 
 	// Cover image upload & hybrid URL state
-	let ceritaFormEl = $state<HTMLFormElement | null>(null);
 	let coverFileInputEl = $state<HTMLInputElement | null>(null);
 	let useManualUrl = $state(false);
 	let manualUrlInput = $state('');
@@ -122,7 +123,9 @@
 	let brokenPreview = $state(false);
 	let unsavedUploadedPaths = $state<string[]>([]);
 
-	const activeCoverPreview = $derived(localCoverPreviewUrl || formGambarCover.trim());
+	const activeCoverPreview = $derived(
+		localCoverPreviewUrl || normalizeCoverImageUrl(formGambarCover).url
+	);
 	const isFormBusy = $derived(submittingForm || uploadingCover || compressingCover);
 
 	function revokeLocalPreview() {
@@ -240,59 +243,119 @@
 	}
 
 	async function handleCeritaFormSubmit(e: SubmitEvent) {
+		e.preventDefault();
+		if (isFormBusy) return;
+
 		if (tokohInput.trim()) {
 			commitTokohInput();
 		}
-		if (!pendingCompressedCover) {
-			return;
-		}
 
-		e.preventDefault();
 		if (!validateClientForm()) {
 			toast.error('Mohon periksa kolom yang wajib diisi.');
 			return;
 		}
 
-		if (!data.supabase) {
-			toast.error('Klien Supabase tidak tersedia.');
-			return;
-		}
-
-		uploadingCover = true;
-		try {
-			const objectPath = buildCoverObjectPath(
-				formSlug || formJudul,
-				pendingCompressedCover.extension
-			);
-			const { error: uploadError } = await data.supabase.storage
-				.from(COVER_STORAGE_BUCKET)
-				.upload(objectPath, pendingCompressedCover.blob, {
-					contentType: pendingCompressedCover.contentType,
-					cacheControl: '3600',
-					upsert: false
-				});
-
-			if (uploadError) {
-				toast.error(`Gagal mengunggah gambar sampul: ${uploadError.message}`);
+		if (pendingCompressedCover) {
+			if (!data.supabase) {
+				toast.error('Klien Supabase tidak tersedia.');
 				return;
 			}
 
-			const { data: publicUrlData } = data.supabase.storage
-				.from(COVER_STORAGE_BUCKET)
-				.getPublicUrl(objectPath);
+			uploadingCover = true;
+			try {
+				const objectPath = buildCoverObjectPath(
+					formSlug || formJudul,
+					pendingCompressedCover.extension
+				);
+				const { error: uploadError } = await data.supabase.storage
+					.from(COVER_STORAGE_BUCKET)
+					.upload(objectPath, pendingCompressedCover.blob, {
+						contentType: pendingCompressedCover.contentType,
+						cacheControl: '3600',
+						upsert: false
+					});
 
-			unsavedUploadedPaths = [...unsavedUploadedPaths, objectPath];
-			formGambarCover = publicUrlData.publicUrl;
-			pendingCompressedCover = null;
-			revokeLocalPreview();
+				if (uploadError) {
+					toast.error(`Gagal mengunggah gambar sampul: ${uploadError.message}`);
+					return;
+				}
 
-			await tick();
-			ceritaFormEl?.requestSubmit();
+				const { data: publicUrlData } = data.supabase.storage
+					.from(COVER_STORAGE_BUCKET)
+					.getPublicUrl(objectPath);
+
+				unsavedUploadedPaths = [...unsavedUploadedPaths, objectPath];
+				formGambarCover = publicUrlData.publicUrl;
+				manualUrlInput = publicUrlData.publicUrl;
+				pendingCompressedCover = null;
+				revokeLocalPreview();
+			} catch (err) {
+				const msg =
+					err instanceof Error ? err.message : 'Terjadi kesalahan saat mengunggah gambar.';
+				toast.error(msg);
+				return;
+			} finally {
+				uploadingCover = false;
+			}
+		}
+
+		submittingForm = true;
+		serverFieldErrors = {};
+		try {
+			const payload = new FormData();
+			if (formMode === 'edit' && formId) {
+				payload.set('id', formId);
+			}
+			payload.set('judul', formJudul);
+			payload.set('slug', formSlug);
+			payload.set('kategori_id', formKategoriId);
+			payload.set('estimasi_baca', String(formEstimasiBaca));
+			payload.set('badge_label', formBadgeLabel);
+			payload.set('gambar_cover', formGambarCover);
+			payload.set('tokoh', JSON.stringify(formTokoh));
+			payload.set('sinopsis', formSinopsis);
+			payload.set('isi_cerita', formIsiCerita);
+			payload.set('is_published', formIsPublished ? 'true' : 'false');
+
+			const actionUrl = formMode === 'create' ? '?/create' : '?/update';
+			const response = await fetch(actionUrl, {
+				method: 'POST',
+				body: payload,
+				headers: {
+					'x-sveltekit-action': 'true'
+				}
+			});
+
+			const result = deserialize(await response.text());
+			await applyAction(result);
+
+			if (result.type === 'success') {
+				unsavedUploadedPaths = [];
+				if (formId && brokenImages[formId]) {
+					const nextBroken = { ...brokenImages };
+					delete nextBroken[formId];
+					brokenImages = nextBroken;
+				}
+				await invalidateAll();
+				const msg =
+					(result.data as { message?: string } | undefined)?.message ??
+					'Cerita berhasil disimpan.';
+				toast.success(msg);
+				formModalOpen = false;
+			} else if (result.type === 'failure') {
+				const errData = result.data as
+					| { error?: string; fieldErrors?: Record<string, string> }
+					| undefined;
+				serverFieldErrors = errData?.fieldErrors ?? {};
+				toast.error(errData?.error ?? 'Gagal menyimpan cerita.');
+			} else if (result.type === 'error') {
+				toast.error('Terjadi kesalahan server saat menyimpan cerita.');
+			}
 		} catch (err) {
-			const msg = err instanceof Error ? err.message : 'Terjadi kesalahan saat mengunggah gambar.';
+			const msg = err instanceof Error ? err.message : 'Gagal menghubungi server.';
 			toast.error(msg);
 		} finally {
-			uploadingCover = false;
+			submittingForm = false;
 		}
 	}
 
@@ -599,11 +662,7 @@
 	const showingTo = $derived(Math.min(currentPage * pageSize, filteredCerita.length));
 
 	const activeFieldErrors = $derived.by(() => {
-		const serverErrors =
-			form && 'fieldErrors' in form && form.fieldErrors
-				? (form.fieldErrors as Record<string, string>)
-				: {};
-		return { ...serverErrors, ...clientErrors };
+		return { ...serverFieldErrors, ...clientErrors };
 	});
 
 	function toggleSort(key: SortKey) {
@@ -747,10 +806,14 @@
 		formTokoh = [];
 		tokohInput = '';
 		clientErrors = {};
+		serverFieldErrors = {};
 		formModalOpen = true;
 	}
 
 	function openEditModal(cerita: Cerita) {
+		const rawCover = (cerita.gambar_cover ?? '').trim();
+		const normalizedCover = normalizeCoverImageUrl(rawCover);
+
 		formMode = 'edit';
 		slugManuallyEdited = true;
 		formId = cerita.id;
@@ -759,12 +822,12 @@
 		formKategoriId = cerita.kategori_id;
 		formSinopsis = cerita.sinopsis;
 		formIsiCerita = cerita.isi_cerita;
-		formGambarCover = cerita.gambar_cover ?? '';
-		manualUrlInput = cerita.gambar_cover ?? '';
+		formGambarCover = normalizedCover.url;
+		manualUrlInput = rawCover;
 		useManualUrl = Boolean(
-			cerita.gambar_cover && !extractStoragePathFromPublicUrl(cerita.gambar_cover)
+			normalizedCover.url && !extractStoragePathFromPublicUrl(normalizedCover.url)
 		);
-		driveConvertedNotice = false;
+		driveConvertedNotice = normalizedCover.convertedFromDrive;
 		brokenPreview = false;
 		pendingCompressedCover = null;
 		revokeLocalPreview();
@@ -775,6 +838,7 @@
 		formTokoh = [...(cerita.tokoh ?? [])];
 		tokohInput = '';
 		clientErrors = {};
+		serverFieldErrors = {};
 		formModalOpen = true;
 	}
 
@@ -1167,8 +1231,9 @@
 									>
 										{#if item.gambar_cover && !brokenImages[item.id]}
 											<img
-												src={item.gambar_cover}
+												src={normalizeCoverImageUrl(item.gambar_cover).url}
 												alt={item.judul}
+												referrerpolicy="no-referrer"
 												class="h-full w-full object-cover"
 												onerror={() => {
 													brokenImages = { ...brokenImages, [item.id]: true };
@@ -1332,45 +1397,10 @@
 		</DialogHeader>
 
 		<form
-			bind:this={ceritaFormEl}
 			method="POST"
 			action={formMode === 'create' ? '?/create' : '?/update'}
 			onsubmit={handleCeritaFormSubmit}
-			use:enhance={({ formData, cancel }) => {
-				if (tokohInput.trim()) {
-					commitTokohInput();
-				}
-				formData.set('tokoh', JSON.stringify(formTokoh));
-				formData.set('gambar_cover', formGambarCover);
-				if (!validateClientForm()) {
-					toast.error('Mohon periksa kolom yang wajib diisi.');
-					cancel();
-					return;
-				}
-				submittingForm = true;
-				return async ({ result, update }) => {
-					submittingForm = false;
-					await update();
-					if (result.type === 'success') {
-						unsavedUploadedPaths = [];
-						if (formId && brokenImages[formId]) {
-							const nextBroken = { ...brokenImages };
-							delete nextBroken[formId];
-							brokenImages = nextBroken;
-						}
-						const msg =
-							(result.data as { message?: string } | undefined)?.message ??
-							'Cerita berhasil disimpan.';
-						toast.success(msg);
-						formModalOpen = false;
-					} else if (result.type === 'failure') {
-						const msg =
-							(result.data as { error?: string } | undefined)?.error ??
-							'Gagal menyimpan cerita.';
-						toast.error(msg);
-					}
-				};
-			}}
+			novalidate
 			class="space-y-4"
 		>
 			{#if formMode === 'edit'}
@@ -1488,12 +1518,15 @@
 						<div class="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:flex-row sm:items-center">
 							<div class="relative h-24 w-36 shrink-0 overflow-hidden rounded-md border border-border bg-secondary">
 								{#if !brokenPreview}
-									<img
-										src={activeCoverPreview}
-										alt="Preview sampul cerita"
-										class="h-full w-full object-cover"
-										onerror={() => (brokenPreview = true)}
-									/>
+									{#key activeCoverPreview}
+										<img
+											src={activeCoverPreview}
+											alt="Preview sampul cerita"
+											referrerpolicy="no-referrer"
+											class="h-full w-full object-cover"
+											onerror={() => (brokenPreview = true)}
+										/>
+									{/key}
 								{:else}
 									<div class="flex h-full w-full flex-col items-center justify-center gap-1 text-xs text-muted-foreground">
 										<BookOpen class="h-5 w-5" />
