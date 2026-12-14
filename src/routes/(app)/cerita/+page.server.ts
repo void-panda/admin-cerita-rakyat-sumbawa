@@ -1,6 +1,12 @@
 import { fail } from '@sveltejs/kit';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Actions, PageServerLoad } from './$types';
-import type { Cerita, Kategori } from '$lib/types/database';
+import type { Cerita, Database, Kategori } from '$lib/types/database';
+import {
+	COVER_STORAGE_BUCKET,
+	extractStoragePathFromPublicUrl,
+	normalizeCoverImageUrl
+} from '$lib/cover-image';
 
 type CeritaFormValues = {
 	id?: string;
@@ -77,7 +83,7 @@ function parseCeritaForm(formData: FormData): {
 	const kategori_id = String(formData.get('kategori_id') ?? '').trim();
 	const sinopsis = String(formData.get('sinopsis') ?? '').trim();
 	const isi_cerita = String(formData.get('isi_cerita') ?? '').trim();
-	const gambar_cover = String(formData.get('gambar_cover') ?? '').trim();
+	const { url: gambar_cover } = normalizeCoverImageUrl(String(formData.get('gambar_cover') ?? ''));
 	const badge_label = String(formData.get('badge_label') ?? '').trim();
 	const estimasiRaw = String(formData.get('estimasi_baca') ?? '').trim();
 	const estimasi_baca = Number.parseInt(estimasiRaw, 10);
@@ -133,6 +139,29 @@ function parseCeritaForm(formData: FormData): {
 		},
 		fieldErrors
 	};
+}
+
+async function removeStorageCovers(
+	supabase: SupabaseClient<Database>,
+	urls: Array<string | null | undefined>
+): Promise<void> {
+	const paths = Array.from(
+		new Set(
+			urls
+				.map((url) => extractStoragePathFromPublicUrl(url, COVER_STORAGE_BUCKET))
+				.filter((path): path is string => Boolean(path))
+		)
+	);
+	if (paths.length === 0) return;
+
+	try {
+		const { error } = await supabase.storage.from(COVER_STORAGE_BUCKET).remove(paths);
+		if (error) {
+			console.warn('[cerita] Gagal menghapus file cover lama di Storage:', error.message);
+		}
+	} catch (err) {
+		console.warn('[cerita] Error saat cleanup file cover di Storage:', err);
+	}
 }
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -237,6 +266,12 @@ export const actions: Actions = {
 			});
 		}
 
+		const { data: existingRow } = await locals.supabase
+			.from('cerita')
+			.select('gambar_cover')
+			.eq('id', values.id)
+			.maybeSingle();
+
 		const { error } = await locals.supabase
 			.from('cerita')
 			.update({
@@ -268,6 +303,12 @@ export const actions: Actions = {
 			});
 		}
 
+		const oldCover = existingRow?.gambar_cover ?? null;
+		const newCover = values.gambar_cover || null;
+		if (oldCover && oldCover !== newCover) {
+			await removeStorageCovers(locals.supabase, [oldCover]);
+		}
+
 		return {
 			action: 'update' as const,
 			success: true,
@@ -287,6 +328,12 @@ export const actions: Actions = {
 			});
 		}
 
+		const { data: existingRow } = await locals.supabase
+			.from('cerita')
+			.select('gambar_cover')
+			.eq('id', id)
+			.maybeSingle();
+
 		const { error } = await locals.supabase.from('cerita').delete().eq('id', id);
 
 		if (error) {
@@ -295,6 +342,8 @@ export const actions: Actions = {
 				error: `Gagal menghapus cerita: ${error.message}`
 			});
 		}
+
+		await removeStorageCovers(locals.supabase, [existingRow?.gambar_cover]);
 
 		return {
 			action: 'delete' as const,
@@ -318,6 +367,11 @@ export const actions: Actions = {
 			});
 		}
 
+		const { data: existingRows } = await locals.supabase
+			.from('cerita')
+			.select('gambar_cover')
+			.in('id', ids);
+
 		const { error } = await locals.supabase.from('cerita').delete().in('id', ids);
 
 		if (error) {
@@ -326,6 +380,11 @@ export const actions: Actions = {
 				error: `Gagal menghapus cerita terpilih: ${error.message}`
 			});
 		}
+
+		await removeStorageCovers(
+			locals.supabase,
+			(existingRows ?? []).map((r) => r.gambar_cover)
+		);
 
 		return {
 			action: 'bulkDelete' as const,
@@ -437,7 +496,8 @@ export const actions: Actions = {
 			const isPublished =
 				pubStr !== 'false' && pubStr !== '0' && pubStr !== 'tidak' && pubStr !== 'draft';
 
-			const gambarCover = String(row.gambar_cover ?? '').trim() || null;
+			const normalizedCover = normalizeCoverImageUrl(String(row.gambar_cover ?? ''));
+			const gambarCover = normalizedCover.url || null;
 			const badgeLabel = String(row.badge_label ?? '').trim() || null;
 			const tokoh = normalizeTokohList(row.tokoh);
 

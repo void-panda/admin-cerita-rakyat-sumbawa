@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import ExcelJS from 'exceljs';
 	import * as XLSX from 'xlsx';
@@ -13,14 +13,27 @@
 		ChevronRight,
 		Download,
 		FileSpreadsheet,
+		ImagePlus,
+		Link,
 		Loader2,
 		Pencil,
 		Plus,
+		RefreshCw,
 		Search,
 		Trash2,
 		Upload,
 		X
 	} from 'lucide-svelte';
+	import {
+		buildCoverObjectPath,
+		compressCoverImage,
+		COVER_STORAGE_BUCKET,
+		extractStoragePathFromPublicUrl,
+		formatFileSize,
+		normalizeCoverImageUrl,
+		validateCoverImageFile,
+		type CompressedCoverImage
+	} from '$lib/cover-image';
 	import { Button } from '$lib/components/ui/button';
 	import { Card } from '$lib/components/ui/card';
 	import {
@@ -94,6 +107,194 @@
 
 	// Track broken cover images
 	let brokenImages = $state<Record<string, boolean>>({});
+
+	// Cover image upload & hybrid URL state
+	let ceritaFormEl = $state<HTMLFormElement | null>(null);
+	let coverFileInputEl = $state<HTMLInputElement | null>(null);
+	let useManualUrl = $state(false);
+	let manualUrlInput = $state('');
+	let driveConvertedNotice = $state(false);
+	let isDraggingCover = $state(false);
+	let compressingCover = $state(false);
+	let uploadingCover = $state(false);
+	let pendingCompressedCover = $state<CompressedCoverImage | null>(null);
+	let localCoverPreviewUrl = $state('');
+	let brokenPreview = $state(false);
+	let unsavedUploadedPaths = $state<string[]>([]);
+
+	const activeCoverPreview = $derived(localCoverPreviewUrl || formGambarCover.trim());
+	const isFormBusy = $derived(submittingForm || uploadingCover || compressingCover);
+
+	function revokeLocalPreview() {
+		if (localCoverPreviewUrl) {
+			URL.revokeObjectURL(localCoverPreviewUrl);
+			localCoverPreviewUrl = '';
+		}
+	}
+
+	async function cleanupUnsavedUploads() {
+		if (unsavedUploadedPaths.length === 0 || !data.supabase) return;
+		const paths = [...unsavedUploadedPaths];
+		unsavedUploadedPaths = [];
+		try {
+			await data.supabase.storage.from(COVER_STORAGE_BUCKET).remove(paths);
+		} catch {
+			// Ignore cleanup failures when closing modal
+		}
+	}
+
+	$effect(() => {
+		if (!formModalOpen) {
+			untrack(() => {
+				revokeLocalPreview();
+				pendingCompressedCover = null;
+				void cleanupUnsavedUploads();
+			});
+		}
+	});
+
+	async function processSelectedCoverFile(file: File) {
+		const validationError = validateCoverImageFile(file);
+		if (validationError) {
+			clientErrors = { ...clientErrors, gambar_cover: validationError };
+			toast.error(validationError);
+			return;
+		}
+
+		compressingCover = true;
+		try {
+			const compressed = await compressCoverImage(file);
+			revokeLocalPreview();
+			pendingCompressedCover = compressed;
+			localCoverPreviewUrl = URL.createObjectURL(compressed.blob);
+			brokenPreview = false;
+			driveConvertedNotice = false;
+			if (clientErrors.gambar_cover) {
+				const next = { ...clientErrors };
+				delete next.gambar_cover;
+				clientErrors = next;
+			}
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : 'Gagal memproses gambar.';
+			clientErrors = { ...clientErrors, gambar_cover: msg };
+			toast.error(msg);
+		} finally {
+			compressingCover = false;
+		}
+	}
+
+	function handleCoverFileInputChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (file) {
+			void processSelectedCoverFile(file);
+		}
+	}
+
+	function handleCoverDrop(e: DragEvent) {
+		e.preventDefault();
+		isDraggingCover = false;
+		if (isFormBusy) return;
+		const file = e.dataTransfer?.files?.[0];
+		if (file) {
+			void processSelectedCoverFile(file);
+		}
+	}
+
+	function clearCoverImage() {
+		revokeLocalPreview();
+		pendingCompressedCover = null;
+		formGambarCover = '';
+		manualUrlInput = '';
+		driveConvertedNotice = false;
+		brokenPreview = false;
+		if (clientErrors.gambar_cover) {
+			const next = { ...clientErrors };
+			delete next.gambar_cover;
+			clientErrors = next;
+		}
+	}
+
+	function handleManualUrlInput(e: Event) {
+		const raw = (e.currentTarget as HTMLInputElement).value;
+		manualUrlInput = raw;
+		revokeLocalPreview();
+		pendingCompressedCover = null;
+		const normalized = normalizeCoverImageUrl(raw);
+		formGambarCover = normalized.url;
+		driveConvertedNotice = normalized.convertedFromDrive;
+		brokenPreview = false;
+		if (clientErrors.gambar_cover) {
+			const next = { ...clientErrors };
+			delete next.gambar_cover;
+			clientErrors = next;
+		}
+	}
+
+	function toggleManualUrlMode() {
+		useManualUrl = !useManualUrl;
+		if (useManualUrl && !manualUrlInput && formGambarCover) {
+			manualUrlInput = formGambarCover;
+		}
+	}
+
+	async function handleCeritaFormSubmit(e: SubmitEvent) {
+		if (tokohInput.trim()) {
+			commitTokohInput();
+		}
+		if (!pendingCompressedCover) {
+			return;
+		}
+
+		e.preventDefault();
+		if (!validateClientForm()) {
+			toast.error('Mohon periksa kolom yang wajib diisi.');
+			return;
+		}
+
+		if (!data.supabase) {
+			toast.error('Klien Supabase tidak tersedia.');
+			return;
+		}
+
+		uploadingCover = true;
+		try {
+			const objectPath = buildCoverObjectPath(
+				formSlug || formJudul,
+				pendingCompressedCover.extension
+			);
+			const { error: uploadError } = await data.supabase.storage
+				.from(COVER_STORAGE_BUCKET)
+				.upload(objectPath, pendingCompressedCover.blob, {
+					contentType: pendingCompressedCover.contentType,
+					cacheControl: '3600',
+					upsert: false
+				});
+
+			if (uploadError) {
+				toast.error(`Gagal mengunggah gambar sampul: ${uploadError.message}`);
+				return;
+			}
+
+			const { data: publicUrlData } = data.supabase.storage
+				.from(COVER_STORAGE_BUCKET)
+				.getPublicUrl(objectPath);
+
+			unsavedUploadedPaths = [...unsavedUploadedPaths, objectPath];
+			formGambarCover = publicUrlData.publicUrl;
+			pendingCompressedCover = null;
+			revokeLocalPreview();
+
+			await tick();
+			ceritaFormEl?.requestSubmit();
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : 'Terjadi kesalahan saat mengunggah gambar.';
+			toast.error(msg);
+		} finally {
+			uploadingCover = false;
+		}
+	}
 
 	// Import Excel / CSV modal state
 	type ImportCeritaRow = {
@@ -533,6 +734,13 @@
 		formSinopsis = '';
 		formIsiCerita = '';
 		formGambarCover = '';
+		manualUrlInput = '';
+		useManualUrl = false;
+		driveConvertedNotice = false;
+		brokenPreview = false;
+		pendingCompressedCover = null;
+		revokeLocalPreview();
+		unsavedUploadedPaths = [];
 		formBadgeLabel = '';
 		formEstimasiBaca = 5;
 		formIsPublished = true;
@@ -552,6 +760,15 @@
 		formSinopsis = cerita.sinopsis;
 		formIsiCerita = cerita.isi_cerita;
 		formGambarCover = cerita.gambar_cover ?? '';
+		manualUrlInput = cerita.gambar_cover ?? '';
+		useManualUrl = Boolean(
+			cerita.gambar_cover && !extractStoragePathFromPublicUrl(cerita.gambar_cover)
+		);
+		driveConvertedNotice = false;
+		brokenPreview = false;
+		pendingCompressedCover = null;
+		revokeLocalPreview();
+		unsavedUploadedPaths = [];
 		formBadgeLabel = cerita.badge_label ?? '';
 		formEstimasiBaca = cerita.estimasi_baca || 5;
 		formIsPublished = cerita.is_published;
@@ -1115,13 +1332,16 @@
 		</DialogHeader>
 
 		<form
+			bind:this={ceritaFormEl}
 			method="POST"
 			action={formMode === 'create' ? '?/create' : '?/update'}
+			onsubmit={handleCeritaFormSubmit}
 			use:enhance={({ formData, cancel }) => {
 				if (tokohInput.trim()) {
 					commitTokohInput();
 				}
 				formData.set('tokoh', JSON.stringify(formTokoh));
+				formData.set('gambar_cover', formGambarCover);
 				if (!validateClientForm()) {
 					toast.error('Mohon periksa kolom yang wajib diisi.');
 					cancel();
@@ -1132,6 +1352,12 @@
 					submittingForm = false;
 					await update();
 					if (result.type === 'success') {
+						unsavedUploadedPaths = [];
+						if (formId && brokenImages[formId]) {
+							const nextBroken = { ...brokenImages };
+							delete nextBroken[formId];
+							brokenImages = nextBroken;
+						}
 						const msg =
 							(result.data as { message?: string } | undefined)?.message ??
 							'Cerita berhasil disimpan.';
@@ -1233,16 +1459,159 @@
 					/>
 				</div>
 
-				<div class="space-y-1.5 sm:col-span-2">
-					<Label for="gambar_cover">URL Gambar Sampul (Opsional)</Label>
-					<Input
-						id="gambar_cover"
-						name="gambar_cover"
-						type="text"
-						placeholder="https://... atau /images/cover.jpg"
-						bind:value={formGambarCover}
-						disabled={submittingForm}
+				<div class="space-y-2 sm:col-span-2">
+					<div class="flex items-center justify-between gap-2">
+						<Label for="cover_file_input">Gambar Sampul (Opsional)</Label>
+						<button
+							type="button"
+							onclick={toggleManualUrlMode}
+							disabled={isFormBusy}
+							class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline disabled:opacity-50"
+						>
+							<Link class="h-3 w-3" />
+							<span>{useManualUrl ? 'Sembunyikan input URL' : 'Atau gunakan URL'}</span>
+						</button>
+					</div>
+
+					<input type="hidden" name="gambar_cover" value={formGambarCover} />
+					<input
+						bind:this={coverFileInputEl}
+						id="cover_file_input"
+						type="file"
+						accept="image/jpeg,image/png,image/webp"
+						onchange={handleCoverFileInputChange}
+						disabled={isFormBusy}
+						class="hidden"
 					/>
+
+					{#if activeCoverPreview}
+						<div class="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:flex-row sm:items-center">
+							<div class="relative h-24 w-36 shrink-0 overflow-hidden rounded-md border border-border bg-secondary">
+								{#if !brokenPreview}
+									<img
+										src={activeCoverPreview}
+										alt="Preview sampul cerita"
+										class="h-full w-full object-cover"
+										onerror={() => (brokenPreview = true)}
+									/>
+								{:else}
+									<div class="flex h-full w-full flex-col items-center justify-center gap-1 text-xs text-muted-foreground">
+										<BookOpen class="h-5 w-5" />
+										<span>Gagal muat</span>
+									</div>
+								{/if}
+							</div>
+
+							<div class="flex min-w-0 flex-1 flex-col gap-2">
+								<div class="space-y-0.5">
+									{#if pendingCompressedCover}
+										<p class="text-xs font-medium text-primary">
+											Siap diunggah ({pendingCompressedCover.extension.toUpperCase()} • {formatFileSize(pendingCompressedCover.compressedSize)})
+										</p>
+										<p class="text-[11px] text-muted-foreground">
+											Dikompresi dari {formatFileSize(pendingCompressedCover.originalSize)} ({pendingCompressedCover.width}×{pendingCompressedCover.height}px)
+										</p>
+									{:else if extractStoragePathFromPublicUrl(formGambarCover)}
+										<p class="text-xs font-medium text-foreground">Tersimpan di Supabase Storage</p>
+										<p class="truncate text-[11px] text-muted-foreground">{formGambarCover}</p>
+									{:else}
+										<p class="text-xs font-medium text-foreground">Menggunakan URL Eksternal</p>
+										<p class="truncate text-[11px] text-muted-foreground">{formGambarCover}</p>
+									{/if}
+								</div>
+
+								<div class="flex flex-wrap items-center gap-2">
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										onclick={() => coverFileInputEl?.click()}
+										disabled={isFormBusy}
+									>
+										<RefreshCw class="h-3.5 w-3.5" />
+										<span>Ganti Gambar</span>
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										onclick={clearCoverImage}
+										disabled={isFormBusy}
+										class="text-destructive hover:bg-destructive/10 hover:text-destructive"
+									>
+										<Trash2 class="h-3.5 w-3.5" />
+										<span>Hapus</span>
+									</Button>
+								</div>
+							</div>
+						</div>
+					{:else}
+						<div
+							role="button"
+							tabindex="0"
+							onclick={() => !isFormBusy && coverFileInputEl?.click()}
+							onkeydown={(e) => {
+								if ((e.key === 'Enter' || e.key === ' ') && !isFormBusy) {
+									e.preventDefault();
+									coverFileInputEl?.click();
+								}
+							}}
+							ondragover={(e) => {
+								e.preventDefault();
+								if (!isFormBusy) isDraggingCover = true;
+							}}
+							ondragleave={() => (isDraggingCover = false)}
+							ondrop={handleCoverDrop}
+							class={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors ${
+								isDraggingCover
+									? 'border-primary bg-primary/5'
+									: 'border-border bg-muted/20 hover:border-primary/60 hover:bg-muted/40'
+							} ${isFormBusy ? 'pointer-events-none opacity-60' : ''}`}
+						>
+							{#if compressingCover}
+								<Loader2 class="h-6 w-6 animate-spin text-primary" />
+								<p class="text-xs font-medium text-foreground">Mengompresi gambar...</p>
+							{:else}
+								<div class="flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary">
+									<ImagePlus class="h-5 w-5" />
+								</div>
+								<div class="space-y-0.5">
+									<p class="text-sm font-medium text-foreground">
+										Klik untuk pilih atau seret gambar ke sini
+									</p>
+									<p class="text-xs text-muted-foreground">
+										JPG, PNG, atau WebP (maks. 5 MB • otomatis dioptimasi ke WebP)
+									</p>
+								</div>
+							{/if}
+						</div>
+					{/if}
+
+					{#if useManualUrl}
+						<div class="space-y-1.5 rounded-md border border-border bg-muted/20 p-3">
+							<Label for="gambar_cover_manual" class="text-xs">
+								URL Gambar Eksternal / Link Google Drive
+							</Label>
+							<Input
+								id="gambar_cover_manual"
+								type="text"
+								placeholder="https://... atau tempel link share Google Drive"
+								value={manualUrlInput}
+								oninput={handleManualUrlInput}
+								disabled={isFormBusy}
+							/>
+							{#if driveConvertedNotice}
+								<p class="text-[11px] text-primary">
+									Link Google Drive terdeteksi dan otomatis dikonversi ke direct image URL. Pastikan izin file di Drive diset ke "Anyone with the link".
+								</p>
+							{:else}
+								<p class="text-[11px] text-muted-foreground">
+									Mendukung URL langsung (http/https), path lokal (/images/...), atau link share Google Drive.
+								</p>
+							{/if}
+						</div>
+					{/if}
+
 					{#if activeFieldErrors.gambar_cover}
 						<p class="text-xs text-destructive">{activeFieldErrors.gambar_cover}</p>
 					{/if}
@@ -1355,12 +1724,15 @@
 					type="button"
 					variant="outline"
 					onclick={() => (formModalOpen = false)}
-					disabled={submittingForm}
+					disabled={isFormBusy}
 				>
 					Batal
 				</Button>
-				<Button type="submit" disabled={submittingForm}>
-					{#if submittingForm}
+				<Button type="submit" disabled={isFormBusy}>
+					{#if uploadingCover}
+						<Loader2 class="h-4 w-4 animate-spin" />
+						<span>Mengunggah Sampul...</span>
+					{:else if submittingForm}
 						<Loader2 class="h-4 w-4 animate-spin" />
 						<span>Menyimpan...</span>
 					{:else if formMode === 'create'}
