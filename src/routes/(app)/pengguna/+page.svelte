@@ -248,7 +248,11 @@
 				<form
 					method="POST"
 					action="?/bulkStatus"
-					use:enhance={() => {
+					use:enhance={({ cancel }) => {
+						if (submittingBulk !== null) {
+							cancel();
+							return;
+						}
 						submittingBulk = 'aktif';
 						return async ({ result, update }) => {
 							submittingBulk = null;
@@ -283,7 +287,11 @@
 				<form
 					method="POST"
 					action="?/bulkStatus"
-					use:enhance={() => {
+					use:enhance={({ cancel }) => {
+						if (submittingBulk !== null) {
+							cancel();
+							return;
+						}
 						submittingBulk = 'nonaktif';
 						return async ({ result, update }) => {
 							submittingBulk = null;
@@ -635,7 +643,11 @@
 								<form
 									method="POST"
 									action="?/toggleStatus"
-									use:enhance={() => {
+									use:enhance={({ cancel }) => {
+										if (submittingAction) {
+											cancel();
+											return;
+										}
 										submittingAction = true;
 										return async ({ result, update }) => {
 											await update();
@@ -770,7 +782,11 @@
 						method="POST"
 						action="?/toggleStatus"
 						class="flex-1"
-						use:enhance={() => {
+						use:enhance={({ cancel }) => {
+							if (submittingAction) {
+								cancel();
+								return;
+							}
 							submittingAction = true;
 							return async ({ result, update }) => {
 								await update();
@@ -848,7 +864,11 @@
 			<form
 				method="POST"
 				action="?/deleteUser"
-				use:enhance={() => {
+				use:enhance={({ cancel }) => {
+					if (submittingAction) {
+						cancel();
+						return;
+					}
 					submittingAction = true;
 					return async ({ result, update }) => {
 						await update();

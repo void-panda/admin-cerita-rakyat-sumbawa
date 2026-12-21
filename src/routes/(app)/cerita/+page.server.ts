@@ -1,4 +1,4 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Actions, PageServerLoad } from './$types';
 import type { Cerita, Database, Kategori } from '$lib/types/database';
@@ -7,6 +7,10 @@ import {
 	extractStoragePathFromPublicUrl,
 	normalizeCoverImageUrl
 } from '$lib/cover-image';
+
+function isAdmin(locals: App.Locals): boolean {
+	return Boolean(locals.session && locals.user && locals.profile?.role === 'admin');
+}
 
 type CeritaFormValues = {
 	id?: string;
@@ -165,6 +169,10 @@ async function removeStorageCovers(
 }
 
 export const load: PageServerLoad = async ({ locals }) => {
+	if (!isAdmin(locals)) {
+		redirect(303, '/login');
+	}
+
 	const [ceritaRes, kategoriRes] = await Promise.all([
 		locals.supabase
 			.from('cerita')
@@ -198,6 +206,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 export const actions: Actions = {
 	create: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'create' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const { values, fieldErrors } = parseCeritaForm(formData);
 
@@ -245,6 +260,13 @@ export const actions: Actions = {
 	},
 
 	update: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'update' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const { values, fieldErrors } = parseCeritaForm(formData);
 
@@ -317,6 +339,13 @@ export const actions: Actions = {
 	},
 
 	delete: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'delete' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const id = String(formData.get('id') ?? '').trim();
 		const judul = String(formData.get('judul') ?? '').trim();
@@ -353,6 +382,13 @@ export const actions: Actions = {
 	},
 
 	bulkDelete: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'bulkDelete' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const rawIds = String(formData.get('ids') ?? '').trim();
 		const ids = rawIds
@@ -394,6 +430,13 @@ export const actions: Actions = {
 	},
 
 	importCerita: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'importCerita' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const rawRows = String(formData.get('rows') ?? '').trim();
 

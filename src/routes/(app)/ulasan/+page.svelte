@@ -223,7 +223,7 @@
 			...rows.map((cols) => cols.map((c) => `"${c}"`).join(','))
 		].join('\n');
 
-		const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+		const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
 		const url = URL.createObjectURL(blob);
 		const link = document.createElement('a');
 		link.href = url;
@@ -332,7 +332,11 @@
 				<form
 					method="POST"
 					action="?/bulkApprove"
-					use:enhance={() => {
+					use:enhance={({ cancel }) => {
+						if (submittingBulk) {
+							cancel();
+							return;
+						}
 						submittingBulk = true;
 						return async ({ result, update }) => {
 							await update();
@@ -577,7 +581,11 @@
 											<form
 												method="POST"
 												action="?/approve"
-												use:enhance={() => {
+												use:enhance={({ cancel }) => {
+													if (submittingRowKey !== null) {
+														cancel();
+														return;
+													}
 													submittingRowKey = `approve:${item.id}`;
 													return async ({ result, update }) => {
 														await update();
@@ -617,7 +625,11 @@
 											<form
 												method="POST"
 												action="?/reject"
-												use:enhance={() => {
+												use:enhance={({ cancel }) => {
+													if (submittingRowKey !== null) {
+														cancel();
+														return;
+													}
 													submittingRowKey = `reject:${item.id}`;
 													return async ({ result, update }) => {
 														await update();
@@ -783,7 +795,11 @@
 					<form
 						method="POST"
 						action="?/reject"
-						use:enhance={() => {
+						use:enhance={({ cancel }) => {
+							if (submittingAction) {
+								cancel();
+								return;
+							}
 							submittingAction = true;
 							return async ({ result, update }) => {
 								await update();
@@ -820,7 +836,11 @@
 					<form
 						method="POST"
 						action="?/approve"
-						use:enhance={() => {
+						use:enhance={({ cancel }) => {
+							if (submittingAction) {
+								cancel();
+								return;
+							}
 							submittingAction = true;
 							return async ({ result, update }) => {
 								await update();
@@ -881,7 +901,11 @@
 			<form
 				method="POST"
 				action="?/deleteReview"
-				use:enhance={() => {
+				use:enhance={({ cancel }) => {
+					if (submittingAction) {
+						cancel();
+						return;
+					}
 					submittingAction = true;
 					return async ({ result, update }) => {
 						await update();

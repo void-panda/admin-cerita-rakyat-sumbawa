@@ -119,7 +119,11 @@
 			<form
 				method="POST"
 				action="/logout"
-				use:enhance={() => {
+				use:enhance={({ cancel }) => {
+					if (loggingOut) {
+						cancel();
+						return;
+					}
 					loggingOut = true;
 					return async ({ update }) => {
 						await update();

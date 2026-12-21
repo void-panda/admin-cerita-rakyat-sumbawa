@@ -29,12 +29,23 @@ export const load: PageServerLoad = async ({ locals }) => {
 		redirect(303, '/login');
 	}
 
-	const { data: rawRatings, error: ratingsError } = await locals.supabase
+	let { data: rawRatings, error: ratingsError } = await locals.supabase
 		.from('rating')
 		.select(
-			'id, user_id, cerita_id, nilai, status_moderasi, created_at, cerita:cerita(id, judul, slug, badge_label, kategori:kategori(nama))'
+			'id, user_id, cerita_id, nilai, komentar, status_moderasi, created_at, cerita:cerita(id, judul, slug, badge_label, kategori:kategori(nama))'
 		)
 		.order('created_at', { ascending: false });
+
+	if (ratingsError && ratingsError.message.toLowerCase().includes('komentar')) {
+		const fallbackRes = await locals.supabase
+			.from('rating')
+			.select(
+				'id, user_id, cerita_id, nilai, status_moderasi, created_at, cerita:cerita(id, judul, slug, badge_label, kategori:kategori(nama))'
+			)
+			.order('created_at', { ascending: false });
+		rawRatings = (fallbackRes.data ?? []) as unknown as typeof rawRatings;
+		ratingsError = fallbackRes.error;
+	}
 
 	if (ratingsError) {
 		return {

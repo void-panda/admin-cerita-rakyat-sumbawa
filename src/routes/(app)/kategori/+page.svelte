@@ -491,7 +491,7 @@
 			method="POST"
 			action={formMode === 'create' ? '?/create' : '?/update'}
 			use:enhance={({ cancel }) => {
-				if (!validateClient()) {
+				if (submittingForm || !validateClient()) {
 					cancel();
 					return;
 				}
@@ -530,6 +530,11 @@
 						if (!slugManuallyEdited) {
 							formSlug = slugify(formNama);
 						}
+						if (clientErrors.nama) {
+							const next = { ...clientErrors };
+							delete next.nama;
+							clientErrors = next;
+						}
 					}}
 					placeholder="Contoh: Legenda Rakyat"
 				/>
@@ -548,6 +553,11 @@
 						oninput={(e) => {
 							slugManuallyEdited = true;
 							formSlug = (e.currentTarget as HTMLInputElement).value;
+							if (clientErrors.slug) {
+								const next = { ...clientErrors };
+								delete next.slug;
+								clientErrors = next;
+							}
 						}}
 						placeholder="legenda-rakyat"
 					/>
@@ -564,6 +574,13 @@
 						type="number"
 						min={0}
 						bind:value={formUrutan}
+						oninput={() => {
+							if (clientErrors.urutan) {
+								const next = { ...clientErrors };
+								delete next.urutan;
+								clientErrors = next;
+							}
+						}}
 					/>
 					{#if clientErrors.urutan}
 						<p class="text-xs text-destructive">{clientErrors.urutan}</p>
@@ -626,7 +643,11 @@
 		<form
 			method="POST"
 			action="?/delete"
-			use:enhance={() => {
+			use:enhance={({ cancel }) => {
+				if (submittingDelete) {
+					cancel();
+					return;
+				}
 				submittingDelete = true;
 				return async ({ result, update }) => {
 					submittingDelete = false;
@@ -636,7 +657,11 @@
 							(result.data as { message?: string } | undefined)?.message ??
 							'Kategori berhasil dihapus.';
 						toast.success(msg);
+						if (deleteTarget) {
+							selectedIds = selectedIds.filter((id) => id !== deleteTarget?.id);
+						}
 						deleteModalOpen = false;
+						deleteTarget = null;
 					} else if (result.type === 'failure') {
 						const msg =
 							(result.data as { error?: string } | undefined)?.error ??
@@ -682,7 +707,11 @@
 		<form
 			method="POST"
 			action="?/bulkDelete"
-			use:enhance={() => {
+			use:enhance={({ cancel }) => {
+				if (submittingBulk) {
+					cancel();
+					return;
+				}
 				submittingBulk = true;
 				return async ({ result, update }) => {
 					submittingBulk = false;

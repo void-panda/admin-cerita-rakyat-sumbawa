@@ -55,10 +55,13 @@
 			<form
 				method="POST"
 				novalidate
-				use:enhance={() => {
+				use:enhance={({ cancel }) => {
+					if (submitting) {
+						cancel();
+						return;
+					}
 					submitting = true;
 					return async ({ result, update }) => {
-						submitting = false;
 						if (result.type === 'failure') {
 							const msg =
 								(result.data as { error?: string } | undefined)?.error ??
@@ -68,6 +71,7 @@
 							toast.success('Berhasil masuk.');
 						}
 						await update();
+						submitting = false;
 					};
 				}}
 				class="space-y-4"

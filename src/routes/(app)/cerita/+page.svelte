@@ -1793,7 +1793,11 @@
 		<form
 			method="POST"
 			action="?/delete"
-			use:enhance={() => {
+			use:enhance={({ cancel }) => {
+				if (submittingDelete) {
+					cancel();
+					return;
+				}
 				submittingDelete = true;
 				return async ({ result, update }) => {
 					submittingDelete = false;
@@ -1859,7 +1863,11 @@
 		<form
 			method="POST"
 			action="?/bulkDelete"
-			use:enhance={() => {
+			use:enhance={({ cancel }) => {
+				if (submittingBulk) {
+					cancel();
+					return;
+				}
 				submittingBulk = true;
 				return async ({ result, update }) => {
 					submittingBulk = false;
@@ -2005,7 +2013,11 @@
 		<form
 			method="POST"
 			action="?/importCerita"
-			use:enhance={() => {
+			use:enhance={({ cancel }) => {
+				if (submittingImport) {
+					cancel();
+					return;
+				}
 				submittingImport = true;
 				return async ({ result, update }) => {
 					submittingImport = false;

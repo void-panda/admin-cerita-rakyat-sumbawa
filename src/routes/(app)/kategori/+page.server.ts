@@ -1,6 +1,10 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import type { Kategori } from '$lib/types/database';
+
+function isAdmin(locals: App.Locals): boolean {
+	return Boolean(locals.session && locals.user && locals.profile?.role === 'admin');
+}
 
 type KategoriFormValues = {
 	id?: string;
@@ -66,6 +70,10 @@ function parseKategoriForm(formData: FormData): {
 }
 
 export const load: PageServerLoad = async ({ locals }) => {
+	if (!isAdmin(locals)) {
+		redirect(303, '/login');
+	}
+
 	const [kategoriRes, ceritaRes] = await Promise.all([
 		locals.supabase
 			.from('kategori')
@@ -97,6 +105,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 export const actions: Actions = {
 	create: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'create' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const { values, fieldErrors } = parseKategoriForm(formData);
 
@@ -138,6 +153,13 @@ export const actions: Actions = {
 	},
 
 	update: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'update' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const { values, fieldErrors } = parseKategoriForm(formData);
 
@@ -191,6 +213,13 @@ export const actions: Actions = {
 	},
 
 	delete: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'delete' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const id = String(formData.get('id') ?? '').trim();
 		const nama = String(formData.get('nama') ?? '').trim();
@@ -223,6 +252,13 @@ export const actions: Actions = {
 	},
 
 	bulkDelete: async ({ request, locals }) => {
+		if (!isAdmin(locals)) {
+			return fail(401, {
+				action: 'bulkDelete' as const,
+				error: 'Akses ditolak. Silakan login sebagai admin.'
+			});
+		}
+
 		const formData = await request.formData();
 		const rawIds = String(formData.get('ids') ?? '').trim();
 		const ids = rawIds
