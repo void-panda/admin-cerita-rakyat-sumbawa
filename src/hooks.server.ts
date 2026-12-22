@@ -4,7 +4,7 @@ import { redirect, type Handle } from '@sveltejs/kit';
 import { env } from '$env/dynamic/public';
 import type { Database, Profile } from '$lib/types/database';
 
-const PROTECTED_PATH_PREFIXES = ['/cerita', '/kategori', '/pengguna', '/ulasan'];
+const PROTECTED_PATH_PREFIXES = ['/dashboard', '/cerita', '/kategori', '/pengguna', '/ulasan'];
 
 export const handle: Handle = async ({ event, resolve }) => {
 	const supabaseUrl = env.PUBLIC_SUPABASE_URL;

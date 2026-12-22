@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { page } from '$app/stores';
 	import {
+		BarChart3,
 		BookOpen,
 		Loader2,
 		LogOut,
@@ -18,6 +19,11 @@
 	let loggingOut = $state(false);
 
 	const navItems = [
+		{
+			label: 'Analitik',
+			href: '/dashboard',
+			icon: BarChart3
+		},
 		{
 			label: 'Cerita',
 			href: '/cerita',

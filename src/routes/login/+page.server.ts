@@ -9,7 +9,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		locals.profile?.role === 'admin' &&
 		locals.profile?.status === 'aktif'
 	) {
-		redirect(303, '/cerita');
+		redirect(303, '/dashboard');
 	}
 
 	const errorParam = url.searchParams.get('error');
@@ -83,7 +83,7 @@ export const actions: Actions = {
 			});
 		}
 
-		// 4. Sukses: arahkan ke halaman manajemen cerita
-		redirect(303, '/cerita');
+		// 4. Sukses: arahkan ke halaman dashboard analitik
+		redirect(303, '/dashboard');
 	}
 };
